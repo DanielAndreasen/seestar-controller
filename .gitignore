@@ -3,3 +3,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .stfolder/
+# solve-field writes <prefix>.wcs next to the input; never commit one from the repo root
+/solve.wcs
