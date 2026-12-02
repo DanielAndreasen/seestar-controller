@@ -18,7 +18,7 @@ jobs:
       # default rule set drifts (0.17 dropped DTZ from defaults, breaking the
       # DTZ001 noqa comments; 0.16 flags SIM102/RUF100 differently).
       - run: uv tool run ruff==0.17.6 check
-      - run: uv tool run ty==0.0.109 check
+      - run: uv tool run ty==1.0 check
 
   test:
     runs-on: ubuntu-latest
