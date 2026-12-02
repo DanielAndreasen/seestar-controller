@@ -1,0 +1,20 @@
+# Local guardrail for the lint/typecheck step in AGENTS.md. CI
+# (.github/workflows/ci.yml) runs the same pinned versions on push.
+# Install once per clone:
+#   uv tool install prek && prek install
+# (pre-commit framework works too: pipx install pre-commit && pre-commit install)
+# Pins matter: latest ruff/ty drift and break (0.17 dropped DTZ from
+# defaults, breaking the DTZ001 noqa comments) — same reason as ci.yml.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff
+        name: ruff check (pinned 0.17.6)
+        entry: uv tool run ruff==0.17.6 check
+        language: system
+        types: [python]
+      - id: ty
+        name: ty check (pinned 0.0.109)
+        entry: uv tool run ty==0.0.109 check
+        language: system
+        types: [python]

@@ -14,7 +14,9 @@ New work (tickets, bug fixes) is done in its own git worktree under `$VIBE_HOME/
 
 ## Lint/typecheck (last implementation step)
 
-Before committing a ticket's code, run `uv tool run ty check` and `uv tool run ruff check` and fix all errors and warnings they report.
+Before committing a ticket's code, run `uv tool run ty==0.0.109 check` and `uv tool run ruff==0.17.6 check` and fix all errors and warnings they report. Versions are pinned to match `.github/workflows/ci.yml` — unpinned, latest ruff/ty drift and break (see the ci.yml comment).
+
+A pre-commit hook runs both automatically. Install once per clone: `uv tool install prek && prek install` (or `pipx install pre-commit && pre-commit install`). Config: `.pre-commit-config.yaml`.
 
 ## Running tests
 
