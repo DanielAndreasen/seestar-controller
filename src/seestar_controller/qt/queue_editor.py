@@ -23,7 +23,7 @@ headless-testable (see ``tests/test_pyside6_boundary.py``).
   Resolve **immediately invalidates the previous resolution**
   (``_resolved = None``, a "resolving <name>…" status, Add disabled while the
   slow lookup is in flight), so Add can never enqueue the stale target;
-  RA/Dec :class:`QLineEdit`\\ s (validated live through the catalog's
+  RA/Dec :class:`QLineEdit` fields (validated live through the catalog's
   ``parse_ra``/``parse_dec`` when Add is clicked), a mosaic checkbox with
   pan/tilt spin boxes, and exposure/gain spin boxes — all with the
   validated ranges (exposure 1-60 s, gain 0-100, mosaic 0-10 deg, mirroring
@@ -389,9 +389,11 @@ class QueueEditor(QWidget):
                 entry = self._controller.add_by_coords(
                     ra, dec, mosaic=mosaic, exposure_s=exposure_s, gain=gain
                 )
-                assert entry.coord is not None
+                coord = entry.coord
+                if coord is None:  # defensive: add_by_coords always sets coord
+                    raise QueueError("added entry has no coordinates")
                 self._set_status(
-                    f"added RA {entry.coord.ra_hours:.4f}h Dec {entry.coord.dec_deg:+.4f}°",
+                    f"added RA {coord.ra_hours:.4f}h Dec {coord.dec_deg:+.4f}°",
                     error=False,
                 )
             elif name:

@@ -613,5 +613,21 @@ class ObserveView(QWidget):
 
 
 def invoke_on_main(callback: Callable[[], None]) -> None:
-    """Marshal a pure-layer callback onto the Qt main thread (zero-timer)."""
-    QTimer.singleShot(0, callback)
+    """Marshal a pure-layer callback onto the Qt main thread.
+
+    Mirrors :func:`seestar_controller.qt.app.invoke_on_main` — duplicated
+    here (instead of imported) because ``qt.app`` imports ``qt.views``
+    which imports this module, so importing it back would be circular.
+
+    The zero-timer carries the ``QApplication`` as context object: this is
+    called from worker threads, and a context-less timer created in a
+    thread without an event loop never fires. Falls back to a direct call
+    when no QApplication exists (pure unit tests with fakes).
+    """
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is not None:
+        QTimer.singleShot(0, app, callback)
+    else:
+        callback()

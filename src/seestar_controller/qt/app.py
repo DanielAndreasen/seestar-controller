@@ -114,15 +114,27 @@ SIDEBAR_WIDTH = 180
 
 
 def invoke_on_main(callback: Callable[[], None]) -> None:
-    """Marshal a pure-layer callback onto the Qt main thread (zero-timer).
+    """Marshal a pure-layer callback onto the Qt main thread.
 
     This is the ``invoke_on_main`` the app binds to the pure
     :class:`~seestar_controller.ui.connection.ConnectionController` and the
     :class:`~seestar_controller.observing.observe_controller.ObserveController`:
     blocking calls run on worker threads and their results (and the device
     lifecycle events) are applied here, on the main thread.
+
+    The zero-timer MUST carry a context object: the pure controllers call
+    this from worker threads, and a timer created without a context in a
+    thread that has no event loop never fires. Passing the ``QApplication``
+    (which lives in the main thread) makes Qt queue the timeout onto the
+    main thread's event loop no matter which thread calls this. When no
+    QApplication exists (pure unit tests with fakes), fall back to a direct
+    call.
     """
-    QTimer.singleShot(0, callback)
+    app = QApplication.instance()
+    if app is not None:
+        QTimer.singleShot(0, app, callback)
+    else:
+        callback()
 
 
 def apply_dark_theme(dark: bool) -> None:

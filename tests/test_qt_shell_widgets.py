@@ -154,14 +154,61 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
         assert page.view_id == view_id
     with pytest.raises(UnknownViewError):
         build_view("no-such-view")
-    # standalone observe page wires the given queue controller
+    # standalone observe page wires the given queue controller (explicit
+    # app_state keeps the fallback off the real default config path)
     from seestar_controller.observing.queue_controller import PlanQueueController
     from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.ui.state import AppState
 
     controller = PlanQueueController()
-    page = build_view("observe", queue_controller=controller)
+    page = build_view(
+        "observe", queue_controller=controller, app_state=AppState(qt_app.state.settings_path)
+    )
     assert isinstance(page, ObserveView)
     assert page.queue_editor.controller is controller
+
+
+# --- regression: invoke_on_main must marshal from worker threads --------------
+
+
+def test_invoke_on_main_from_a_worker_thread_lands_on_the_main_thread(qapp):
+    """Review blocker regression: the bound ``invoke_on_main`` must pass a
+    context object to ``QTimer.singleShot`` — a context-less zero-timer
+    created in a worker thread (which has no event loop) never fires. The
+    pure controllers call it from worker threads (connection connect
+    worker, device lifecycle handlers, executor/preview workers), so call
+    it from a real thread here and assert the callback lands on the main
+    thread once the event loop runs (offscreen)."""
+    import threading
+    import time
+
+    from PySide6.QtCore import QEventLoop
+
+    from seestar_controller.qt.app import invoke_on_main as app_invoke_on_main
+    from seestar_controller.qt.observe_view import (
+        invoke_on_main as view_invoke_on_main,
+    )
+
+    main_ident = threading.main_thread().ident
+    for fn in (app_invoke_on_main, view_invoke_on_main):
+        landed: list[int] = []
+
+        def callback(landed=landed) -> None:
+            landed.append(threading.get_ident())
+
+        worker = threading.Thread(target=lambda fn=fn, callback=callback: fn(callback))
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "worker thread stuck"
+        # pump the main event loop until the queued timer fires
+        deadline = time.monotonic() + 5.0
+        while not landed and time.monotonic() < deadline:
+            qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+            time.sleep(0.01)
+        assert landed == [main_ident], (
+            f"{fn.__module__}.invoke_on_main did not deliver the callback on "
+            f"the main thread (got {landed!r})"
+        )
 
 
 # --- settings-dialog hook point -------------------------------------------------

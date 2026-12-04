@@ -16,7 +16,7 @@ and
 :class:`~seestar_controller.observing.queue_controller.PlanQueueController`,
 both passed in via :func:`build_view`; fresh controllers are created when
 omitted, so the view also constructs standalone). The other pages are
-:class:`PlaceholderView`\\ s until their follow-up migration tickets port
+placeholder pages until their follow-up migration tickets port
 them (enhance, photometry, lightcurve, H-R diagram, projects).
 
 :func:`build_view` is the factory the app window uses — the Qt counterpart
@@ -95,7 +95,17 @@ def build_view(
     not in the pure-layer view list. ``queue_controller`` /
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
-    standalone).
+    standalone — see the standalone fallback below for what ``app_state``
+    defaults to).
+
+    Standalone fallback: when ``observe_controller`` is omitted, one is
+    built over ``app_state`` — or, when that is omitted too, a default
+    ``AppState()``. Note the default constructor only *resolves* the
+    standard settings path (``SEESTAR_SETTINGS_PATH`` >
+    ``~/.config/seestar-controller/settings.json``); the page itself never
+    reads or writes that file. Pass an explicit ``app_state`` (e.g. one
+    rooted in a tmp dir) to keep even the path resolution out of the real
+    config dir.
     """
     view_by_id(view_id)  # raises UnknownViewError for an unknown id
     if view_id == "observe":
@@ -108,6 +118,8 @@ def build_view(
             from seestar_controller.ui.connection import ConnectionController
             from seestar_controller.ui.settings import SettingsController
 
+            # standalone: default AppState() only resolves the default config
+            # path (no file I/O) — documented above; pass app_state to avoid
             state = app_state if app_state is not None else AppState()
             connection = ConnectionController(SettingsController(state))
             observe_controller = ObserveController(

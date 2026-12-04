@@ -89,7 +89,10 @@ class ToastArea(QFrame):
         self._layout.addWidget(toast)
         self.show()
         if timeout_s > 0:
-            QTimer.singleShot(timeout_s * 1000, lambda t=toast: self._dismiss(t))
+            # context object = this area: the timer must fire in the thread
+            # this area lives in, even if add_toast is ever called from a
+            # worker thread
+            QTimer.singleShot(timeout_s * 1000, self, lambda t=toast: self._dismiss(t))
 
     def _dismiss(self, toast: QWidget) -> None:
         if toast in self._toasts:
