@@ -766,17 +766,20 @@ def test_ui_package_imports_no_gi_and_widget_layer_stays_lazy():
     assert "clean" in result.stdout
 
 
-# --- CLI gui subcommand without GTK ----------------------------------------------------
+# --- CLI gui-gtk subcommand without GTK -------------------------------------------------
+#
+# (`gui` itself is the PySide6 shell now — pyside6-migration — and its
+# no-PySide6 error path is covered by tests/test_cli_gui_pyside6.py.)
 
 
 @pytest.mark.skipif(
     importlib.util.find_spec("gi") is not None,
-    reason="gi is installed here — running `gui` would launch the real app",
+    reason="gi is installed here — running `gui-gtk` would launch the real app",
 )
-def test_cli_gui_without_gtk_fails_cleanly(capsys):
+def test_cli_gui_gtk_without_gtk_fails_cleanly(capsys):
     from seestar_controller import cli
 
-    rc = cli.main(["gui"])
+    rc = cli.main(["gui-gtk"])
     assert rc == 1
     err = capsys.readouterr().err
     assert "python3-gi" in err

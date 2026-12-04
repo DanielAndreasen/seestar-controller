@@ -17,6 +17,11 @@ from seestar_controller.ui.state import AppState
 # unless a test opts in explicitly (protocol_log=... / monkeypatch.setenv).
 os.environ["SEESTAR_PROTOCOL_LOG"] = "0"
 
+# PySide6 widget tests (tests/test_qt_*_widgets.py) run headless on the
+# offscreen QPA platform — no display needed. Set before any PySide6 import;
+# a real desktop run can override by exporting QT_QPA_PLATFORM itself.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 # --- test-only performance shims (dependency-upgrade ticket 05) -------------------
 #
 # The suite builds synthetic projects with hundreds of FITS frames + sqlite

@@ -1,0 +1,255 @@
+"""Widget-layer tests for the PySide6 app shell (pyside6-migration ticket
+01) — these SKIP when PySide6 is not installed (headless CI without the
+`gui` extra) via ``pytest.importorskip("PySide6")``, mirroring the gi guard
+pattern of tests/test_ui_widgets.py. When PySide6 IS installed they run
+headless on the offscreen QPA platform (``QT_QPA_PLATFORM=offscreen`` is set
+in tests/conftest.py before any PySide6 import — no display needed).
+
+What is asserted when they run: the main window has one sidebar row + one
+stack page per pure-layer view, sidebar selection switches the stack page
+and updates the pure :class:`~seestar_controller.ui.state.AppState`, the
+Observe page is the ported PySide6 Observe view wired to the app's shared
+controllers, the App > Settings… action opens the settings dialog bound to
+the shared pure SettingsController (live validation gates Save, save()
+persists), the toast area is fed by the pure NotificationBus through the
+NotificationToasts presenter (severity-based timeouts, main-thread
+marshalling, detach stops), build_view returns placeholders for the
+not-yet-ported views and raises UnknownViewError for unknown ids, and
+apply_dark_theme drives Qt's color scheme.
+"""
+
+import pytest
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+
+from seestar_controller.ui.notifications import (
+    Notification,
+    NotificationSeverity,
+)
+from seestar_controller.ui.state import (
+    DEFAULT_VIEW_ID,
+    EDITABLE_SETTINGS_KEYS,
+    VIEWS,
+    UnknownViewError,
+)
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """One QApplication for the whole session (Qt allows only one), offscreen
+    via QT_QPA_PLATFORM=offscreen from conftest."""
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture()
+def qt_app(qapp, tmp_path):
+    """A SeestarQtApplication with its settings file in tmp_path.
+
+    Qt allows a single QApplication per process, so the application object
+    is the session-scoped ``qapp`` — the per-test isolation comes from the
+    fresh settings path + a fresh window. The shared controllers are rebuilt
+    per test by constructing a lightweight namespace mirroring
+    SeestarQtApplication's attributes.
+    """
+    from types import SimpleNamespace
+
+    from seestar_controller.observing.observe_controller import ObserveController
+    from seestar_controller.observing.queue_controller import PlanQueueController
+    from seestar_controller.qt.app import invoke_on_main
+    from seestar_controller.ui.connection import ConnectionController
+    from seestar_controller.ui.notifications import (
+        NotificationBus,
+        NotificationController,
+    )
+    from seestar_controller.ui.settings import SettingsController
+    from seestar_controller.ui.state import AppState
+
+    state = AppState(tmp_path / "settings.json")
+    settings = SettingsController(state)
+    connection = ConnectionController(settings, invoke_on_main=invoke_on_main)
+    bus = NotificationBus()
+    notifications = NotificationController(bus, connection, invoke_on_main=invoke_on_main)
+    queue_controller = PlanQueueController()
+    observe_controller = ObserveController(
+        connection, queue_controller, bus, invoke_on_main=invoke_on_main
+    )
+    return SimpleNamespace(
+        qt_app=qapp,
+        state=state,
+        settings_controller=settings,
+        connection_controller=connection,
+        notification_bus=bus,
+        notification_controller=notifications,
+        queue_controller=queue_controller,
+        observe_controller=observe_controller,
+    )
+
+
+@pytest.fixture()
+def window(qt_app):
+    from seestar_controller.qt.app import SeestarWindow
+
+    win = SeestarWindow(
+        qt_app.qt_app,
+        qt_app.state,
+        settings_controller=qt_app.settings_controller,
+        connection_controller=qt_app.connection_controller,
+        notification_bus=qt_app.notification_bus,
+        queue_controller=qt_app.queue_controller,
+        observe_controller=qt_app.observe_controller,
+    )
+    yield win
+    win.toasts.detach()
+    win.close()
+    win.deleteLater()
+
+
+# --- navigation ---------------------------------------------------------------
+
+
+def test_window_has_sidebar_row_and_stack_page_per_view(window):
+    assert window.sidebar.count() == len(VIEWS)
+    for view in VIEWS:
+        page = window.view_page(view.id)
+        assert page.property("view_id") == view.id
+    # initial selection follows the pure state
+    assert window.state.current_view_id == DEFAULT_VIEW_ID
+    assert window.view_stack.currentWidget().property("view_id") == DEFAULT_VIEW_ID
+
+
+def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, window):
+    from seestar_controller.qt.observe_view import ObserveView
+
+    page = window.view_page("observe")
+    assert isinstance(page, ObserveView)
+    assert page.controller is qt_app.observe_controller
+    assert page.queue_controller is qt_app.queue_controller
+    assert page.queue_editor.controller is qt_app.queue_controller
+
+
+def test_sidebar_selection_switches_stack_and_pure_state(window):
+    window.show_view("enhance")
+    assert window.view_stack.currentWidget().property("view_id") == "enhance"
+    assert window.state.current_view_id == "enhance"
+    # clicking the sidebar row directly works too
+    row = next(
+        i
+        for i in range(window.sidebar.count())
+        if window.sidebar.item(i).data(Qt.ItemDataRole.UserRole) == "photometry"
+    )
+    window.sidebar.setCurrentRow(row)
+    assert window.view_stack.currentWidget().property("view_id") == "photometry"
+    assert window.state.current_view_id == "photometry"
+
+
+def test_build_view_placeholders_and_unknown_id(qt_app):
+    from seestar_controller.qt.views import PlaceholderView, build_view
+
+    for view_id in ("enhance", "photometry", "lightcurve", "hr-diagram", "projects"):
+        page = build_view(view_id)
+        assert isinstance(page, PlaceholderView)
+        assert page.view_id == view_id
+    with pytest.raises(UnknownViewError):
+        build_view("no-such-view")
+    # standalone observe page wires the given queue controller
+    from seestar_controller.observing.queue_controller import PlanQueueController
+    from seestar_controller.qt.observe_view import ObserveView
+
+    controller = PlanQueueController()
+    page = build_view("observe", queue_controller=controller)
+    assert isinstance(page, ObserveView)
+    assert page.queue_editor.controller is controller
+
+
+# --- settings-dialog hook point -------------------------------------------------
+
+
+def test_settings_dialog_hook_point_validates_and_persists(qt_app, window):
+    dialog = window.open_settings()
+    assert dialog is window.settings_dialog
+    # one entry per editable key
+    for key in EDITABLE_SETTINGS_KEYS:
+        assert dialog.entry_for(key) is not None
+    # invalid scope ip -> hard error shown, Save disabled
+    dialog.set_field("scope_ip", "300.300.300.300")
+    assert not dialog.save_sensitive()
+    assert dialog.error_label_for("scope_ip").isVisibleTo(dialog)
+    assert "not a valid IPv4" in dialog.error_label_for("scope_ip").text()
+    assert not dialog.save()
+    # valid values -> Save enabled, save() persists through the pure controller
+    dialog.set_field("scope_ip", "192.168.1.50")
+    assert dialog.save_sensitive()
+    assert dialog.save()
+    assert qt_app.state.get_setting("scope_ip") == "192.168.1.50"
+
+
+def test_settings_action_triggers_the_dialog(window):
+    assert window.settings_action is not None
+    window.settings_action.trigger()
+    assert window.settings_dialog is not None
+
+
+# --- toasts (notification plumbing) ----------------------------------------------
+
+
+def test_toasts_bridge_the_pure_bus(qapp, window):
+    from PySide6.QtWidgets import QLabel
+
+    bus = window.toasts.bus
+    bus.push(
+        Notification(
+            severity=NotificationSeverity.ERROR,
+            source="test",
+            title="Scope error",
+            message="something failed",
+        )
+    )
+    qapp.processEvents()  # the zero-timer invoke_on_main lands
+    assert len(window.toasts.toasts) == 1
+    assert len(window.toast_area.toasts) == 1
+    row = window.toast_area.toasts[0]
+    # the toast row shows "<title>: <message>"
+    labels = row.findChildren(QLabel)
+    assert any("Scope error: something failed" in lb.text() for lb in labels)
+
+    # detach stops the flow
+    window.toasts.detach()
+    bus.push(
+        Notification(
+            severity=NotificationSeverity.INFO,
+            source="test",
+            title="after detach",
+            message="",
+        )
+    )
+    qapp.processEvents()
+    assert len(window.toasts.toasts) == 1
+
+
+def test_toast_timeouts_by_severity():
+    from seestar_controller.qt.toast import DEFAULT_TOAST_TIMEOUT, TOAST_TIMEOUTS
+
+    assert TOAST_TIMEOUTS[NotificationSeverity.ERROR] > TOAST_TIMEOUTS[
+        NotificationSeverity.INFO
+    ]
+    assert TOAST_TIMEOUTS[NotificationSeverity.WARNING] > TOAST_TIMEOUTS[
+        NotificationSeverity.INFO
+    ]
+    assert DEFAULT_TOAST_TIMEOUT > 0
+
+
+# --- theme -----------------------------------------------------------------------
+
+
+def test_apply_dark_theme_drives_color_scheme(qapp):
+    from seestar_controller.qt.app import apply_dark_theme
+
+    # the offscreen platform may report ColorScheme.Unknown regardless, so
+    # assert the call applies without error and yields a valid enum member
+    apply_dark_theme(True)
+    assert isinstance(qapp.styleHints().colorScheme(), Qt.ColorScheme)
+    apply_dark_theme(False)
+    assert isinstance(qapp.styleHints().colorScheme(), Qt.ColorScheme)

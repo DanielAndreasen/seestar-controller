@@ -1,0 +1,396 @@
+"""The PySide6 (Qt for Python) application shell — the WIDGET layer of the
+:mod:`seestar_controller.qt` package (pyside6-migration ticket 01).
+
+This module imports ``PySide6`` at module top (widget module — the pure
+layer :mod:`seestar_controller.ui.state` never imports this). Entry points:
+
+- ``seestar-controller gui`` (the CLI imports this module lazily, so the CLI
+  still works on machines without PySide6 — install the GUI with
+  ``uv sync --extra gui``, pure pip wheels, no system packages needed), or
+- ``uv run python -m seestar_controller.qt.app``.
+
+Install (pure pip — PySide6 ships official manylinux wheels covering CPython
+3.14)::
+
+    uv sync --extra gui
+
+On desktop Linux the Qt runtime may still ask for system libs at LAUNCH time
+(libGL, libxkbcommon, …) — install them only if Qt complains; they are not
+needed to install. Widget tests run headless with
+``QT_QPA_PLATFORM=offscreen``.
+
+Window layout (documented choice): a :class:`QMainWindow` whose central
+widget is a vertical box: a horizontal :class:`QSplitter` (sidebar
+:class:`QListWidget` with one row per pure-layer
+:class:`~seestar_controller.ui.state.View` + a :class:`QStackedWidget` with
+one page per view) on top and a :class:`ToastArea` at the bottom (ticket 04
+— non-modal notification toasts). Selecting a sidebar row switches the
+stack page and updates the pure-layer
+:class:`~seestar_controller.ui.state.AppState` (single source of truth for
+the current view).
+
+Settings (ui-shell ticket 02 hook point): the **App > Settings…** menu
+action presents a :class:`~seestar_controller.qt.settings_dialog.SettingsDialog`
+bound to the app's shared
+:class:`~seestar_controller.ui.settings.SettingsController`.
+
+Connection + notifications (tickets 03 + 04): the application owns a
+:class:`~seestar_controller.ui.connection.ConnectionController` over the
+same settings (its ``invoke_on_main`` is :func:`invoke_on_main` — a
+zero-timer marshalling onto the Qt main thread, so worker-thread results
+and device lifecycle events are applied on the main thread) and a shared
+:class:`~seestar_controller.ui.notifications.NotificationBus` +
+:class:`~seestar_controller.ui.notifications.NotificationController`; a
+:class:`~seestar_controller.qt.toast.NotificationToasts` presenter turns bus
+notifications into non-modal toasts on the :class:`ToastArea`.
+
+Observing (tickets 01 + 03): the application owns a shared
+:class:`~seestar_controller.observing.queue_controller.PlanQueueController`
+and a shared
+:class:`~seestar_controller.observing.observe_controller.ObserveController`
+binding connection + queue + night executor + preview stream + notification
+bus (its ``invoke_on_main`` is :func:`invoke_on_main`, like the connection
+controller's). The window passes both to the Observe page
+(:func:`seestar_controller.qt.views.build_view`), whose queue editor edits
+the queue and whose preview/progress/controls render the observe
+controller's snapshots. The other pages are placeholders until their
+follow-up migration tickets.
+
+Window geometry: restored on start (``resize``) and captured on
+``closeEvent`` into the pure layer, which persists it atomically to the
+settings file.
+
+Dark theme: :func:`apply_dark_theme` drives
+:meth:`QStyleHints.setColorScheme` — ``Dark`` when the settings flag is on
+(default), ``Light`` when off.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from seestar_controller.observing.observe_controller import ObserveController
+from seestar_controller.observing.queue_controller import PlanQueueController
+from seestar_controller.ui.connection import ConnectionController
+from seestar_controller.ui.notifications import NotificationBus, NotificationController
+from seestar_controller.ui.settings import SettingsController
+from seestar_controller.ui.state import (
+    DEFAULT_WINDOW_HEIGHT,
+    DEFAULT_WINDOW_WIDTH,
+    VIEWS,
+    AppState,
+    load_state,
+)
+
+from .settings_dialog import SettingsDialog
+from .toast import NotificationToasts, ToastArea
+from .views import build_view
+
+logger = logging.getLogger(__name__)
+
+#: Application id.
+APP_ID = "io.github.seestar-controller"
+
+#: Window title.
+APP_NAME = "Seestar Controller"
+
+#: Sidebar minimum width (pixels).
+SIDEBAR_WIDTH = 180
+
+
+def invoke_on_main(callback: Callable[[], None]) -> None:
+    """Marshal a pure-layer callback onto the Qt main thread (zero-timer).
+
+    This is the ``invoke_on_main`` the app binds to the pure
+    :class:`~seestar_controller.ui.connection.ConnectionController` and the
+    :class:`~seestar_controller.observing.observe_controller.ObserveController`:
+    blocking calls run on worker threads and their results (and the device
+    lifecycle events) are applied here, on the main thread.
+    """
+    QTimer.singleShot(0, callback)
+
+
+def apply_dark_theme(dark: bool) -> None:
+    """Apply the dark-theme flag via Qt's style hints.
+
+    ``dark=True`` -> ``ColorScheme.Dark`` (the default — night-time use),
+    ``dark=False`` -> ``ColorScheme.Light``.
+    """
+    hints = QApplication.styleHints()
+    hints.setColorScheme(
+        Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light
+    )
+
+
+class SeestarQtApplication(QApplication):
+    """The Qt application: owns the shared pure-layer controllers.
+
+    - ``settings_path`` — where the :class:`AppState` settings file lives
+      (default: the resolved app config path; tests pass a tmp path).
+    """
+
+    def __init__(self, settings_path: str | None = None) -> None:
+        super().__init__(sys.argv[:1])
+        self.setApplicationName(APP_NAME)
+        self.setApplicationDisplayName(APP_NAME)
+        self.setOrganizationName("seestar-controller")
+        self.state: AppState = load_state(settings_path)
+        self.settings_controller = SettingsController(self.state)
+        self.connection_controller = ConnectionController(
+            self.settings_controller, invoke_on_main=invoke_on_main
+        )
+        self.notification_bus = NotificationBus()
+        self.notification_controller = NotificationController(
+            self.notification_bus,
+            self.connection_controller,
+            invoke_on_main=invoke_on_main,
+        )
+        self.queue_controller = PlanQueueController()
+        self.observe_controller = ObserveController(
+            self.connection_controller,
+            self.queue_controller,
+            self.notification_bus,
+            invoke_on_main=invoke_on_main,
+        )
+
+
+class SeestarWindow(QMainWindow):
+    """The main window: menu bar (Settings hook point) + sidebar navigation +
+    view stack + toast area.
+
+    The pure-layer :class:`~seestar_controller.ui.state.AppState` is the
+    single source of truth: the window renders it (initial view, geometry,
+    theme) and writes back to it (view selection, geometry on close).
+    """
+
+    def __init__(
+        self,
+        app: SeestarQtApplication,
+        state: AppState | None = None,
+        *,
+        settings_controller: SettingsController | None = None,
+        connection_controller: ConnectionController | None = None,
+        notification_bus: NotificationBus | None = None,
+        queue_controller: PlanQueueController | None = None,
+        observe_controller: ObserveController | None = None,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self._app = app
+        self._state = state if state is not None else app.state
+        self._settings_controller = (
+            settings_controller
+            if settings_controller is not None
+            else app.settings_controller
+        )
+        self._connection_controller = (
+            connection_controller
+            if connection_controller is not None
+            else app.connection_controller
+        )
+        self._notification_bus = (
+            notification_bus if notification_bus is not None else app.notification_bus
+        )
+        self._queue_controller = (
+            queue_controller if queue_controller is not None else app.queue_controller
+        )
+        self._observe_controller = (
+            observe_controller if observe_controller is not None else app.observe_controller
+        )
+        self._settings_dialog: SettingsDialog | None = None
+
+        # --- menu bar: the settings-dialog hook point --------------------------
+        app_menu = self.menuBar().addMenu("&App")
+        self._settings_action = QAction("&Settings…", self)
+        self._settings_action.setObjectName("settingsAction")
+        self._settings_action.triggered.connect(self.open_settings)
+        app_menu.addAction(self._settings_action)
+        app_menu.addSeparator()
+        quit_action = QAction("&Quit", self)
+        quit_action.triggered.connect(self.close)
+        app_menu.addAction(quit_action)
+
+        # --- central: sidebar + view stack + toast area ------------------------
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._sidebar = QListWidget()
+        self._sidebar.setMinimumWidth(SIDEBAR_WIDTH)
+        self._sidebar.setMaximumWidth(280)
+        self._view_stack = QStackedWidget()
+        for view in VIEWS:
+            item = QListWidgetItem(view.title)
+            item.setData(Qt.ItemDataRole.UserRole, view.id)
+            self._sidebar.addItem(item)
+            page = build_view(
+                view.id,
+                queue_controller=self._queue_controller,
+                observe_controller=self._observe_controller,
+                invoke_on_main=invoke_on_main,
+            )
+            page.setProperty("view_id", view.id)
+            self._view_stack.addWidget(page)
+        splitter.addWidget(self._sidebar)
+        splitter.addWidget(self._view_stack)
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([SIDEBAR_WIDTH, 1100])
+        central_layout.addWidget(splitter, stretch=1)
+
+        self._toast_area = ToastArea(central)
+        central_layout.addWidget(self._toast_area)
+        self.setCentralWidget(central)
+        self._toasts = NotificationToasts(
+            self._notification_bus, self._toast_area, invoke_on_main=invoke_on_main
+        )
+
+        # --- navigation: sidebar row -> stack page + pure state -----------------
+        self._sidebar.currentRowChanged.connect(self._on_sidebar_changed)
+        initial_id = self._state.current_view_id
+        row = max(
+            0,
+            next(
+                (i for i in range(self._sidebar.count())
+                 if self._sidebar.item(i).data(Qt.ItemDataRole.UserRole) == initial_id),
+                0,
+            ),
+        )
+        self._sidebar.setCurrentRow(row)  # fires _on_sidebar_changed
+        if self._state.current_view_id != initial_id:
+            self._on_sidebar_changed(row)
+
+        # --- geometry + theme from the pure state -------------------------------
+        geometry = self._state.window_geometry()
+        self.resize(
+            int(geometry.get("width") or DEFAULT_WINDOW_WIDTH),
+            int(geometry.get("height") or DEFAULT_WINDOW_HEIGHT),
+        )
+        apply_dark_theme(self._state.dark_theme)
+
+    # -- public helpers (also used by the widget tests) ------------------------------
+
+    @property
+    def state(self) -> AppState:
+        return self._state
+
+    @property
+    def sidebar(self) -> QListWidget:
+        """The navigation sidebar."""
+        return self._sidebar
+
+    @property
+    def view_stack(self) -> QStackedWidget:
+        """The stacked view pages."""
+        return self._view_stack
+
+    @property
+    def toast_area(self) -> ToastArea:
+        """The toast area at the bottom of the window."""
+        return self._toast_area
+
+    @property
+    def toasts(self) -> NotificationToasts:
+        """The notification-toasts presenter bridging the pure bus."""
+        return self._toasts
+
+    @property
+    def settings_action(self) -> QAction:
+        """The App > Settings… menu action (the settings-dialog hook point)."""
+        return self._settings_action
+
+    @property
+    def queue_controller(self) -> PlanQueueController:
+        return self._queue_controller
+
+    @property
+    def observe_controller(self) -> ObserveController:
+        return self._observe_controller
+
+    @property
+    def settings_dialog(self) -> SettingsDialog | None:
+        """The currently open settings dialog (None when closed)."""
+        return self._settings_dialog
+
+    def view_page(self, view_id: str) -> QWidget:
+        """The stacked page for a pure-layer view id."""
+        for index in range(self._view_stack.count()):
+            widget = self._view_stack.widget(index)
+            if widget is not None and widget.property("view_id") == view_id:
+                return widget
+        raise KeyError(view_id)
+
+    def open_settings(self) -> SettingsDialog:
+        """Open the settings dialog bound to the shared settings controller
+        (the hook point behind the App > Settings… action)."""
+        if self._settings_dialog is None:
+            self._settings_dialog = SettingsDialog(
+                self._settings_controller, parent=self
+            )
+            self._settings_dialog.finished.connect(
+                lambda _r: setattr(self, "_settings_dialog", None)
+            )
+        self._settings_dialog.show()
+        return self._settings_dialog
+
+    def show_view(self, view_id: str) -> None:
+        """Switch the stack to ``view_id`` (sidebar row + pure state follow)."""
+        for i in range(self._sidebar.count()):
+            if self._sidebar.item(i).data(Qt.ItemDataRole.UserRole) == view_id:
+                self._sidebar.setCurrentRow(i)
+                return
+        raise KeyError(view_id)
+
+    # -- internals ---------------------------------------------------------------
+
+    def _on_sidebar_changed(self, row: int) -> None:
+        item = self._sidebar.item(row)
+        if item is None:
+            return
+        view_id = item.data(Qt.ItemDataRole.UserRole)
+        self._view_stack.setCurrentIndex(row)
+        if self._state.current_view_id != view_id:
+            self._state.select_view(view_id)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Capture the window geometry into the pure layer (persisted on save)."""
+        size: QSize = self.size()
+        try:
+            self._state.set_window_geometry(width=size.width(), height=size.height())
+        except Exception:
+            logger.debug("could not capture window geometry", exc_info=True)
+        super().closeEvent(event)
+
+
+def run(settings_path: str | None = None) -> int:
+    """Create the application + main window, show it, and run the event loop."""
+    app = SeestarQtApplication(settings_path)
+    window = SeestarWindow(app)
+    window.show()
+    return app.exec()
+
+
+def main() -> int:
+    """Entry point for ``seestar-controller gui``."""
+    return run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
