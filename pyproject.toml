@@ -67,6 +67,8 @@ dev = [
 include = [
     "src/seestar_controller/qt/__init__.py",
     "src/seestar_controller/qt/app.py",
+    "src/seestar_controller/qt/connection_panel.py",
+    "src/seestar_controller/qt/notification_log.py",
     "src/seestar_controller/qt/observe_view.py",
     "src/seestar_controller/qt/queue_editor.py",
     "src/seestar_controller/qt/settings_dialog.py",
@@ -112,6 +114,7 @@ include = [
     "tests/test_photometry_widgets.py",
     "tests/test_qt_observe_widgets.py",
     "tests/test_qt_shell_widgets.py",
+    "tests/test_qt_ui_chrome_widgets.py",
     "tests/test_recent_widgets.py",
     "tests/test_report_widgets.py",
     "tests/test_sub_frames_analysis_widgets.py",

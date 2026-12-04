@@ -6,14 +6,20 @@ This package is the PySide6 counterpart of the legacy GTK4/libadwaita
 follow-up migration tickets port the remaining views (then GTK is removed).
 
 - **Widget layer (this package)** — :mod:`.app` (the ``QApplication`` +
-  main window: sidebar navigation over a ``QStackedWidget``, toast area,
-  settings-dialog hook point, geometry save/restore through the pure
+  main window: top toolbar with the connection panel + notifications button,
+  sidebar navigation over a ``QStackedWidget``, toast area, settings-dialog
+  hook point, geometry save/restore through the pure
   :mod:`seestar_controller.ui.state`), :mod:`.views` (the view factory — the
   Observe page is real, the other pages are placeholders until their
   follow-up tickets), :mod:`.toast` (the toast presenter bridging the pure
   :mod:`seestar_controller.ui.notifications.NotificationBus` to Qt),
   :mod:`.settings_dialog` (the settings dialog bound to the pure
   :class:`~seestar_controller.ui.settings.SettingsController`),
+  :mod:`.connection_panel` and :mod:`.notification_log` (pyside6-migration
+  ticket 02: the ports of the GTK header connection panel and notification
+  log dialog, driven by the pure
+  :mod:`seestar_controller.ui.connection` /
+  :mod:`seestar_controller.ui.notifications`),
   :mod:`.observe_view` and :mod:`.queue_editor` (the ported Observe view +
   plan-queue editor, driven by the pure
   :mod:`seestar_controller.observing` controllers). These modules import
@@ -43,6 +49,8 @@ _WIDGET_EXPORTS = {
     "apply_dark_theme": "app",
     "main": "app",
     "run": "app",
+    "ConnectionPanel": "connection_panel",
+    "NotificationLogDialog": "notification_log",
     "ObserveView": "observe_view",
     "QueueEditor": "queue_editor",
     "SettingsDialog": "settings_dialog",
@@ -63,6 +71,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "ConnectionPanel",
+    "NotificationLogDialog",
     "NotificationToasts",
     "ObserveView",
     "PlaceholderView",

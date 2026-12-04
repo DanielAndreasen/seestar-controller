@@ -117,7 +117,9 @@ class NotificationToasts:
       ``add_toast(toast, timeout)`` — tests pass a fake);
     - ``invoke_on_main`` — marshals the bus callback onto the main thread
       (the app binds it to a zero-timer call); default: direct call;
-    - ``on_open_log`` — optional callback for the toast's "View" button.
+    - ``on_open_log`` — optional callback for the toast's "View" button
+      (any return value is ignored — e.g. the window's open method returns
+      the dialog).
 
     Use :meth:`detach` to stop listening.
     """
@@ -128,7 +130,7 @@ class NotificationToasts:
         area: Any,
         *,
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
-        on_open_log: Callable[[], None] | None = None,
+        on_open_log: Callable[[], Any] | None = None,
     ) -> None:
         self._bus = bus
         self._area = area

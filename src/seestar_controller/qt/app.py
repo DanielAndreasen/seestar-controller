@@ -19,9 +19,14 @@ On desktop Linux the Qt runtime may still ask for system libs at LAUNCH time
 needed to install. Widget tests run headless with
 ``QT_QPA_PLATFORM=offscreen``.
 
-Window layout (documented choice): a :class:`QMainWindow` whose central
-widget is a vertical box: a horizontal :class:`QSplitter` (sidebar
-:class:`QListWidget` with one row per pure-layer
+Window layout (documented choice): a :class:`QMainWindow` with a top
+:class:`QToolBar` (the Qt stand-in for the GTK header bar) holding the
+:class:`~seestar_controller.qt.connection_panel.ConnectionPanel` on the
+left (pyside6-migration ticket 02 — Connect/Disconnect button + status
+label) and a notifications button on the right (opens the user-invoked
+:class:`~seestar_controller.qt.notification_log.NotificationLogDialog`);
+the central widget is a vertical box: a horizontal :class:`QSplitter`
+(sidebar :class:`QListWidget` with one row per pure-layer
 :class:`~seestar_controller.ui.state.View` + a :class:`QStackedWidget` with
 one page per view) on top and a :class:`ToastArea` at the bottom (ticket 04
 — non-modal notification toasts). Selecting a sidebar row switches the
@@ -34,15 +39,24 @@ action presents a :class:`~seestar_controller.qt.settings_dialog.SettingsDialog`
 bound to the app's shared
 :class:`~seestar_controller.ui.settings.SettingsController`.
 
-Connection + notifications (tickets 03 + 04): the application owns a
+Connection + notifications (ui-shell tickets 03 + 04, ported in
+pyside6-migration ticket 02): the application owns a
 :class:`~seestar_controller.ui.connection.ConnectionController` over the
 same settings (its ``invoke_on_main`` is :func:`invoke_on_main` — a
-zero-timer marshalling onto the Qt main thread, so worker-thread results
-and device lifecycle events are applied on the main thread) and a shared
+zero-timer WITH the ``QApplication`` as context object, marshalling onto
+the Qt main thread, so worker-thread results and device lifecycle events
+are applied on the main thread) and a shared
 :class:`~seestar_controller.ui.notifications.NotificationBus` +
-:class:`~seestar_controller.ui.notifications.NotificationController`; a
+:class:`~seestar_controller.ui.notifications.NotificationController`. The
+window's toolbar carries a
+:class:`~seestar_controller.qt.connection_panel.ConnectionPanel` observing
+the connection controller, and a notifications button (plus the App >
+Notifications… action) that opens the user-invoked
+:class:`~seestar_controller.qt.notification_log.NotificationLogDialog`
+listing the bus log; a
 :class:`~seestar_controller.qt.toast.NotificationToasts` presenter turns bus
-notifications into non-modal toasts on the :class:`ToastArea`.
+notifications into non-modal toasts on the :class:`ToastArea` (its "View"
+button opens the same log dialog).
 
 Observing (tickets 01 + 03): the application owns a shared
 :class:`~seestar_controller.observing.queue_controller.PlanQueueController`
@@ -72,14 +86,17 @@ import sys
 from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
+    QToolBar,
     QVBoxLayout,
     QWidget,
 )
@@ -97,6 +114,8 @@ from seestar_controller.ui.state import (
     load_state,
 )
 
+from .connection_panel import ConnectionPanel
+from .notification_log import NotificationLogDialog
 from .settings_dialog import SettingsDialog
 from .toast import NotificationToasts, ToastArea
 from .views import build_view
@@ -182,7 +201,8 @@ class SeestarQtApplication(QApplication):
 
 
 class SeestarWindow(QMainWindow):
-    """The main window: menu bar (Settings hook point) + sidebar navigation +
+    """The main window: menu bar (Settings + Notifications hook points) + top
+    toolbar (connection panel + notifications button) + sidebar navigation +
     view stack + toast area.
 
     The pure-layer :class:`~seestar_controller.ui.state.AppState` is the
@@ -225,9 +245,14 @@ class SeestarWindow(QMainWindow):
             observe_controller if observe_controller is not None else app.observe_controller
         )
         self._settings_dialog: SettingsDialog | None = None
+        self._notification_log_dialog: NotificationLogDialog | None = None
 
-        # --- menu bar: the settings-dialog hook point --------------------------
+        # --- menu bar: the settings-dialog + notification-log hook points ------
         app_menu = self.menuBar().addMenu("&App")
+        self._notifications_action = QAction("&Notifications…", self)
+        self._notifications_action.setObjectName("notificationsAction")
+        self._notifications_action.triggered.connect(self.open_notification_log)
+        app_menu.addAction(self._notifications_action)
         self._settings_action = QAction("&Settings…", self)
         self._settings_action.setObjectName("settingsAction")
         self._settings_action.triggered.connect(self.open_settings)
@@ -236,6 +261,27 @@ class SeestarWindow(QMainWindow):
         quit_action = QAction("&Quit", self)
         quit_action.triggered.connect(self.close)
         app_menu.addAction(quit_action)
+
+        # --- toolbar: the header-bar stand-in (connection panel left,
+        # notifications button right) -------------------------------------------
+        toolbar = QToolBar("main")
+        toolbar.setObjectName("mainToolBar")
+        toolbar.setMovable(False)
+        self._connection_panel = ConnectionPanel(self._connection_controller)
+        toolbar.addWidget(self._connection_panel)
+        spacer = QWidget()
+        spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        toolbar.addWidget(spacer)
+        self._notifications_button = QPushButton("Notifications")
+        self._notifications_button.setObjectName("notificationsButton")
+        themed = QIcon.fromTheme("view-list-symbolic")
+        self._notifications_button.setIcon(themed if not themed.isNull() else QIcon())
+        self._notifications_button.setToolTip("Notifications")
+        self._notifications_button.clicked.connect(self.open_notification_log)
+        toolbar.addWidget(self._notifications_button)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
 
         # --- central: sidebar + view stack + toast area ------------------------
         central = QWidget()
@@ -271,7 +317,10 @@ class SeestarWindow(QMainWindow):
         central_layout.addWidget(self._toast_area)
         self.setCentralWidget(central)
         self._toasts = NotificationToasts(
-            self._notification_bus, self._toast_area, invoke_on_main=invoke_on_main
+            self._notification_bus,
+            self._toast_area,
+            invoke_on_main=invoke_on_main,
+            on_open_log=self.open_notification_log,
         )
 
         # --- navigation: sidebar row -> stack page + pure state -----------------
@@ -329,6 +378,36 @@ class SeestarWindow(QMainWindow):
         return self._settings_action
 
     @property
+    def connection_controller(self) -> ConnectionController:
+        """The shared connection controller (the toolbar panel observes it)."""
+        return self._connection_controller
+
+    @property
+    def connection_panel(self) -> ConnectionPanel:
+        """The toolbar connection panel (connect button + status label)."""
+        return self._connection_panel
+
+    @property
+    def notification_bus(self) -> NotificationBus:
+        """The shared notification bus (toasts + log read it)."""
+        return self._notification_bus
+
+    @property
+    def notifications_action(self) -> QAction:
+        """The App > Notifications… menu action (opens the log dialog)."""
+        return self._notifications_action
+
+    @property
+    def notifications_button(self) -> QPushButton:
+        """The toolbar notifications (log) button."""
+        return self._notifications_button
+
+    @property
+    def notification_log_dialog(self) -> NotificationLogDialog | None:
+        """The currently open notification log dialog (None when closed)."""
+        return self._notification_log_dialog
+
+    @property
     def queue_controller(self) -> PlanQueueController:
         return self._queue_controller
 
@@ -361,6 +440,22 @@ class SeestarWindow(QMainWindow):
             )
         self._settings_dialog.show()
         return self._settings_dialog
+
+    def open_notification_log(self) -> NotificationLogDialog:
+        """Open the notification log dialog bound to the shared bus —
+        user-invoked only (the App > Notifications… action, the toolbar
+        button, a toast's "View" button); background events never open it.
+        The rows are rebuilt from the bus log on every open."""
+        if self._notification_log_dialog is None:
+            self._notification_log_dialog = NotificationLogDialog(
+                self._notification_bus, parent=self
+            )
+            self._notification_log_dialog.finished.connect(
+                lambda _r: setattr(self, "_notification_log_dialog", None)
+            )
+        self._notification_log_dialog.refresh()
+        self._notification_log_dialog.show()
+        return self._notification_log_dialog
 
     def show_view(self, view_id: str) -> None:
         """Switch the stack to ``view_id`` (sidebar row + pure state follow)."""
