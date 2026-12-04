@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** ready-for-agent
+**Status:** implemented in 775da35 (merged to master)
 
 - [ ] `qt/connection_panel.py` + `qt/notification_log.py` (or equivalents), wired into the shell
 - [ ] `qt/views.py` / navigation updated if these live behind a view or header area
