@@ -1,6 +1,6 @@
 # Spec: pyside6-migration
 
-Status: open (ticket 01: ready-for-agent; follow-up tickets port remaining views)
+Status: implemented in 9eb34a2 (merged to master); follow-up tickets port remaining views
 
 ## Problem Statement
 

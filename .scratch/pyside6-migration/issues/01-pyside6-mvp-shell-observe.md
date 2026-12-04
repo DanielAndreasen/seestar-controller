@@ -4,7 +4,7 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** implemented in 9eb34a2 (merged to master)
 
 - [ ] `pyproject.toml`: `gui` extra = `pyside6`; drop pygobject/pycairo
 - [ ] New PySide6 shell: window, navigation between views, toast/notification plumbing, settings dialog hook points, `gui` CLI entry
