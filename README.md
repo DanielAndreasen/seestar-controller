@@ -60,9 +60,13 @@ uv run seestar-controller gui
 ```
 
 PySide6 is never a hard dependency: a plain `uv sync` (headless) never
-installs it, and the CLI works without it. On desktop Linux the Qt *runtime*
-may still ask for system libs (libGL, libxkbcommon, …) at launch — install
-them only if Qt complains; they are not needed to install.
+installs it, and the CLI works without it. Installing needs no system
+packages, but on desktop Linux the Qt *runtime* may ask for system libs at
+launch — the known one is `libxcb-cursor0` (Qt >= 6.5 refuses to load the
+xcb platform plugin without it; Debian/Ubuntu: `sudo apt install
+libxcb-cursor0`, Fedora: `xcb-util-cursor`), plus `libGL`/`libxkbcommon` if
+Qt complains. On Wayland, `QT_QPA_PLATFORM=wayland uv run seestar-controller
+gui` skips xcb entirely.
 
 The legacy GTK4/libadwaita shell (`ui` package, PyGObject) is still in the
 tree while the remaining views are ported one by one; launch it with
