@@ -1,6 +1,6 @@
 # Spec: pyside6-migration
 
-Status: 01 implemented in 9eb34a2, 02 in 775da35 (merged to master); follow-ups 03-10 port remaining views, 11 removes GTK
+Status: 01 in 9eb34a2, 02 in 775da35, 03 in 0b40edd (merged); follow-ups 04-10 port remaining views, 11 removes GTK
 
 ## Problem Statement
 

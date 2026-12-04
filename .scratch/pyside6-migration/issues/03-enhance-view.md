@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** ready-for-agent
+**Status:** implemented in 0b40edd (merged to master)
 
 - [ ] Qt viewer (image display, zoom/pan) + enhance editor sliders/undo/presets/export
 - [ ] Wired into `qt/views.py` build_view("enhance")
