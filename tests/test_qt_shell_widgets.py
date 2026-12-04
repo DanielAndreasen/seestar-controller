@@ -88,6 +88,18 @@ def qt_app(qapp, tmp_path):
     solve_controller = SolveController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 04: the shared photometry-page controllers
+    from seestar_controller.photometry import (
+        PickController,
+        RunController,
+        SuggestionController,
+    )
+
+    picker_controller = PickController(viewer_controller=viewer_controller)
+    suggest_controller = SuggestionController(picker_controller=picker_controller)
+    run_controller = RunController(
+        picker_controller=picker_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -101,6 +113,9 @@ def qt_app(qapp, tmp_path):
         editor_controller=editor_controller,
         crossmatch_controller=crossmatch_controller,
         solve_controller=solve_controller,
+        picker_controller=picker_controller,
+        suggest_controller=suggest_controller,
+        run_controller=run_controller,
     )
 
 
@@ -120,6 +135,9 @@ def window(qt_app):
         editor_controller=qt_app.editor_controller,
         crossmatch_controller=qt_app.crossmatch_controller,
         solve_controller=qt_app.solve_controller,
+        picker_controller=qt_app.picker_controller,
+        suggest_controller=qt_app.suggest_controller,
+        run_controller=qt_app.run_controller,
     )
     yield win
     win.toasts.detach()
@@ -167,11 +185,14 @@ def test_sidebar_selection_switches_stack_and_pure_state(window):
 
 def test_build_view_placeholders_and_unknown_id(qt_app):
     from seestar_controller.qt.enhance_view import EnhancePage
+    from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.views import PlaceholderView, build_view
 
-    # observe + enhance are ported (tickets 01 + 03); the rest are placeholders
+    # observe + enhance + photometry are ported (tickets 01 + 03 + 04); the
+    # rest are placeholders
     assert isinstance(build_view("enhance"), EnhancePage)
-    for view_id in ("photometry", "lightcurve", "hr-diagram", "projects"):
+    assert isinstance(build_view("photometry"), PhotometryPage)
+    for view_id in ("lightcurve", "hr-diagram", "projects"):
         page = build_view(view_id)
         assert isinstance(page, PlaceholderView)
         assert page.view_id == view_id

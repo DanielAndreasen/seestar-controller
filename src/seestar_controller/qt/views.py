@@ -21,8 +21,13 @@ ported too (pyside6-migration ticket 03 —
 per-op sliders | before/after preview + persistence buttons, with the
 astrometry solve panel below, driven by the shared pure viewer / editor /
 cross-match / solve controllers passed in via :func:`build_view`). The
-other pages are placeholder pages until their follow-up migration tickets
-port them (photometry, lightcurve, H-R diagram, projects).
+**Photometry** page is ported too (pyside6-migration ticket 04 —
+:class:`~seestar_controller.qt.photometry_view.PhotometryPage`: the "Pick
+stars" tab with the star picker + catalog-comps panel and the "Run
+photometry" tab with the results panel, driven by the shared pure
+viewer / pick / suggest / run controllers passed in via :func:`build_view`).
+The other pages are placeholder pages until their follow-up migration
+tickets port them (lightcurve, H-R diagram, projects).
 
 :func:`build_view` is the factory the app window uses — the Qt counterpart
 of ``seestar_controller.ui.views.build_view``.
@@ -41,10 +46,14 @@ from seestar_controller.enhance.viewer_controller import ViewerController
 from seestar_controller.gaia.overlay import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
+from seestar_controller.photometry.picking import PickController
+from seestar_controller.photometry.run import RunController
+from seestar_controller.photometry.suggest import SuggestionController
 from seestar_controller.ui.state import AppState, UnknownViewError, view_by_id
 
 from .enhance_view import EnhancePage
 from .observe_view import ObserveView
+from .photometry_view import PhotometryPage
 
 #: Minimum content height of a page (pixels) — pages scroll instead of
 #: demanding their full natural height.
@@ -99,6 +108,15 @@ class QtEnhancePage(EnhancePage):
         super().__init__(**kwargs)
 
 
+class QtPhotometryPage(PhotometryPage):
+    """The Photometry page: the ported star picker + results panel (the
+    pure-layer view id ``"photometry"`` is :attr:`PhotometryPage.view_id`),
+    so the window can treat every page uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -108,6 +126,9 @@ def build_view(
     editor_controller: EditorController | None = None,
     crossmatch_controller: CrossmatchController | None = None,
     solve_controller: SolveController | None = None,
+    picker_controller: PickController | None = None,
+    suggest_controller: SuggestionController | None = None,
+    run_controller: RunController | None = None,
     show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
@@ -124,9 +145,14 @@ def build_view(
     ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
     forwarded to the Enhance page (pyside6-migration ticket 03 — fresh
     controllers are created when omitted, so the page also constructs
-    standalone); ``invoke_on_main`` is bound to the controllers and widgets
-    that marshal worker-thread results onto the main thread (the app passes
-    its zero-timer :func:`seestar_controller.qt.app.invoke_on_main`).
+    standalone); ``picker_controller`` / ``viewer_controller`` /
+    ``suggest_controller`` / ``run_controller`` are forwarded to the
+    Photometry page (pyside6-migration ticket 04 — fresh controllers are
+    created when omitted, following the page's own viewer controller, so the
+    page also constructs standalone); ``invoke_on_main`` is bound to the
+    controllers and widgets that marshal worker-thread results onto the main
+    thread (the app passes its zero-timer
+    :func:`seestar_controller.qt.app.invoke_on_main`).
 
     Standalone fallback: when ``observe_controller`` is omitted, one is
     built over ``app_state`` — or, when that is omitted too, a default
@@ -175,4 +201,17 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtEnhancePage(**kwargs)
+    if view_id == "photometry":
+        kwargs = {}
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if picker_controller is not None:
+            kwargs["picker_controller"] = picker_controller
+        if suggest_controller is not None:
+            kwargs["suggest_controller"] = suggest_controller
+        if run_controller is not None:
+            kwargs["run_controller"] = run_controller
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtPhotometryPage(**kwargs)
     return PlaceholderView(view_id)

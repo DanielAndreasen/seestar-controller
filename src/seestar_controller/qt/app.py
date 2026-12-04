@@ -81,8 +81,20 @@ results land on the Qt main thread), a shared
 the viewer controller. The window passes all four to the Enhance page, whose
 editor (frame list + sliders | before/after preview + persistence buttons)
 and solve panel render their snapshots; the page reports solve/export
-outcomes through ``show_toast`` (the window's toast presenter). The other
-pages are placeholders until their follow-up migration tickets.
+outcomes through ``show_toast`` (the window's toast presenter).
+
+Photometry (pyside6-migration ticket 04): the application owns a shared
+:class:`~seestar_controller.photometry.picking.PickController` following the
+shared viewer controller, a shared
+:class:`~seestar_controller.photometry.suggest.SuggestionController` bound to
+the pick controller and configured with the comp-search radius from the
+settings (kept in sync by a settings listener), and a shared
+:class:`~seestar_controller.photometry.run.RunController` bound to the pick
+controller (its ``invoke_on_main`` is :func:`invoke_on_main`, so
+worker-thread run store calls and notifications land on the Qt main
+thread). The window passes all four to the Photometry page, whose star
+picker + suggestions panel + results panel render their snapshots. The
+other pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -120,9 +132,14 @@ from seestar_controller.enhance import EditorController, ViewerController
 from seestar_controller.gaia import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
+from seestar_controller.photometry import (
+    PickController,
+    RunController,
+    SuggestionController,
+)
 from seestar_controller.ui.connection import ConnectionController
 from seestar_controller.ui.notifications import NotificationBus, NotificationController
-from seestar_controller.ui.settings import SettingsController
+from seestar_controller.ui.settings import SettingsController, comp_search_radius_deg
 from seestar_controller.ui.state import (
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
@@ -228,6 +245,27 @@ class SeestarQtApplication(QApplication):
         self.solve_controller = SolveController(
             viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
         )
+        # Photometry page (pyside6-migration ticket 04): the shared pure-layer
+        # photometry controllers, all marshalling worker-thread results onto
+        # the Qt main thread via invoke_on_main — the pick controller follows
+        # the shared viewer controller, the catalog-assist controller is bound
+        # to the pick controller and configured with the comp-search radius
+        # from the settings (a settings listener keeps the radius in sync),
+        # and the run controller is bound to the pick controller.
+        self.picker_controller = PickController(viewer_controller=self.viewer_controller)
+        self.suggest_controller = SuggestionController(
+            picker_controller=self.picker_controller,
+            radius_deg=comp_search_radius_deg(self.settings_controller.values),
+        )
+        self.run_controller = RunController(
+            picker_controller=self.picker_controller, invoke_on_main=invoke_on_main
+        )
+        self.settings_controller.add_listener(self._on_settings_changed)
+
+    def _on_settings_changed(self, values: dict[str, str]) -> None:
+        """Settings observer: keep the shared photometry comp-search radius in
+        sync with the configured value (set_radius is a no-op when unchanged)."""
+        self.suggest_controller.set_radius(comp_search_radius_deg(values))
 
 
 class SeestarWindow(QMainWindow):
@@ -254,6 +292,9 @@ class SeestarWindow(QMainWindow):
         editor_controller: EditorController | None = None,
         crossmatch_controller: CrossmatchController | None = None,
         solve_controller: SolveController | None = None,
+        picker_controller: PickController | None = None,
+        suggest_controller: SuggestionController | None = None,
+        run_controller: RunController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -291,6 +332,15 @@ class SeestarWindow(QMainWindow):
         )
         self._solve_controller = (
             solve_controller if solve_controller is not None else app.solve_controller
+        )
+        self._picker_controller = (
+            picker_controller if picker_controller is not None else app.picker_controller
+        )
+        self._suggest_controller = (
+            suggest_controller if suggest_controller is not None else app.suggest_controller
+        )
+        self._run_controller = (
+            run_controller if run_controller is not None else app.run_controller
         )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
@@ -354,6 +404,9 @@ class SeestarWindow(QMainWindow):
                 editor_controller=self._editor_controller,
                 crossmatch_controller=self._crossmatch_controller,
                 solve_controller=self._solve_controller,
+                picker_controller=self._picker_controller,
+                suggest_controller=self._suggest_controller,
+                run_controller=self._run_controller,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -489,6 +542,22 @@ class SeestarWindow(QMainWindow):
     def solve_controller(self) -> SolveController:
         """The shared solve controller (drives the Enhance page's solve panel)."""
         return self._solve_controller
+
+    @property
+    def picker_controller(self) -> PickController:
+        """The shared pick controller (drives the Photometry page's star picker)."""
+        return self._picker_controller
+
+    @property
+    def suggest_controller(self) -> SuggestionController:
+        """The shared catalog-assist controller (drives the suggestions panel)."""
+        return self._suggest_controller
+
+    @property
+    def run_controller(self) -> RunController:
+        """The shared run + results controller (drives the Photometry page's
+        results panel)."""
+        return self._run_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

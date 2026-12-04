@@ -28,6 +28,11 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   presets, export buttons, and the astrometry solve panel — driven by the
   pure :mod:`seestar_controller.enhance` controllers plus the pure
   :mod:`seestar_controller.astrometry` / :mod:`seestar_controller.gaia`
+  controllers), and :mod:`.photometry_view` + :mod:`.star_picker` +
+  :mod:`.suggestions_panel` + :mod:`.results_view` (pyside6-migration ticket
+  04: the ported Photometry page — the star picker with the catalog-comps
+  panel and the results panel with the per-frame table + the matplotlib
+  mag-vs-jd scatter — driven by the pure :mod:`seestar_controller.photometry`
   controllers). These modules import
   ``PySide6`` at module top — they are re-exported here **lazily** (PEP 562
   ``__getattr__``), so ``import seestar_controller.qt`` never imports Qt and
@@ -64,8 +69,14 @@ _WIDGET_EXPORTS = {
     "EntryListWidget": "viewer",
     "NotificationLogDialog": "notification_log",
     "ObserveView": "observe_view",
+    "PhotometryPage": "photometry_view",
+    "PickCanvas": "star_picker",
+    "MagPlotCanvas": "results_view",
     "QueueEditor": "queue_editor",
+    "ResultsPanel": "results_view",
     "SettingsDialog": "settings_dialog",
+    "StarPickerView": "star_picker",
+    "SuggestionsPanel": "suggestions_panel",
     "NotificationToasts": "toast",
     "ToastArea": "toast",
     "PlaceholderView": "views",
@@ -89,15 +100,21 @@ __all__ = [
     "EntryListWidget",
     "ImageCanvas",
     "ImageViewer",
+    "MagPlotCanvas",
     "NotificationLogDialog",
     "NotificationToasts",
     "ObserveView",
+    "PhotometryPage",
+    "PickCanvas",
     "PlaceholderView",
     "QueueEditor",
+    "ResultsPanel",
     "SeestarQtApplication",
     "SeestarWindow",
     "SettingsDialog",
     "SolvePanel",
+    "StarPickerView",
+    "SuggestionsPanel",
     "ToastArea",
     "apply_dark_theme",
     "build_view",

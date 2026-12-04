@@ -905,6 +905,18 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
     solve_controller = SolveController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 04: the shared photometry-page controllers
+    from seestar_controller.photometry import (
+        PickController,
+        RunController,
+        SuggestionController,
+    )
+
+    picker_controller = PickController(viewer_controller=viewer_controller)
+    suggest_controller = SuggestionController(picker_controller=picker_controller)
+    run_controller = RunController(
+        picker_controller=picker_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -918,6 +930,9 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         editor_controller=editor_controller,
         crossmatch_controller=crossmatch_controller,
         solve_controller=solve_controller,
+        picker_controller=picker_controller,
+        suggest_controller=suggest_controller,
+        run_controller=run_controller,
     )
     window = SeestarWindow(app)  # ty: ignore[invalid-argument-type]
     # (app is a namespace mirroring SeestarQtApplication — one QApplication

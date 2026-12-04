@@ -148,6 +148,18 @@ def qt_app(qapp, tmp_path):
     solve_controller = SolveController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 04: the shared photometry-page controllers
+    from seestar_controller.photometry import (
+        PickController,
+        RunController,
+        SuggestionController,
+    )
+
+    picker_controller = PickController(viewer_controller=viewer_controller)
+    suggest_controller = SuggestionController(picker_controller=picker_controller)
+    run_controller = RunController(
+        picker_controller=picker_controller, invoke_on_main=invoke_on_main
+    )
     return NS(
         qt_app=qapp,
         state=state,
@@ -161,6 +173,9 @@ def qt_app(qapp, tmp_path):
         editor_controller=editor_controller,
         crossmatch_controller=crossmatch_controller,
         solve_controller=solve_controller,
+        picker_controller=picker_controller,
+        suggest_controller=suggest_controller,
+        run_controller=run_controller,
     )
 
 
@@ -180,6 +195,9 @@ def window(qt_app):
         editor_controller=qt_app.editor_controller,
         crossmatch_controller=qt_app.crossmatch_controller,
         solve_controller=qt_app.solve_controller,
+        picker_controller=qt_app.picker_controller,
+        suggest_controller=qt_app.suggest_controller,
+        run_controller=qt_app.run_controller,
     )
     yield win
     win.toasts.detach()
