@@ -67,8 +67,22 @@ bus (its ``invoke_on_main`` is :func:`invoke_on_main`, like the connection
 controller's). The window passes both to the Observe page
 (:func:`seestar_controller.qt.views.build_view`), whose queue editor edits
 the queue and whose preview/progress/controls render the observe
-controller's snapshots. The other pages are placeholders until their
-follow-up migration tickets.
+controller's snapshots.
+
+Enhance (image-enhance tickets 01 + 03 + 04, pyside6-migration ticket 03):
+the application owns a shared
+:class:`~seestar_controller.enhance.viewer_controller.ViewerController`, a
+shared
+:class:`~seestar_controller.enhance.editor_controller.EditorController` over
+it (its ``invoke_on_main`` is :func:`invoke_on_main`, so worker-thread render
+results land on the Qt main thread), a shared
+:class:`~seestar_controller.gaia.overlay.CrossmatchController` and a shared
+:class:`~seestar_controller.astrometry.controller.SolveController` following
+the viewer controller. The window passes all four to the Enhance page, whose
+editor (frame list + sliders | before/after preview + persistence buttons)
+and solve panel render their snapshots; the page reports solve/export
+outcomes through ``show_toast`` (the window's toast presenter). The other
+pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -101,6 +115,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from seestar_controller.astrometry import SolveController
+from seestar_controller.enhance import EditorController, ViewerController
+from seestar_controller.gaia import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.ui.connection import ConnectionController
@@ -198,6 +215,19 @@ class SeestarQtApplication(QApplication):
             self.notification_bus,
             invoke_on_main=invoke_on_main,
         )
+        # Enhance page (pyside6-migration ticket 03): the shared pure-layer
+        # enhance/astrometry/gaia controllers, all marshalling worker-thread
+        # results onto the Qt main thread via invoke_on_main.
+        self.viewer_controller = ViewerController()
+        self.editor_controller = EditorController(
+            self.viewer_controller, invoke_on_main=invoke_on_main
+        )
+        self.crossmatch_controller = CrossmatchController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
+        self.solve_controller = SolveController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
 
 
 class SeestarWindow(QMainWindow):
@@ -220,6 +250,10 @@ class SeestarWindow(QMainWindow):
         notification_bus: NotificationBus | None = None,
         queue_controller: PlanQueueController | None = None,
         observe_controller: ObserveController | None = None,
+        viewer_controller: ViewerController | None = None,
+        editor_controller: EditorController | None = None,
+        crossmatch_controller: CrossmatchController | None = None,
+        solve_controller: SolveController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -243,6 +277,20 @@ class SeestarWindow(QMainWindow):
         )
         self._observe_controller = (
             observe_controller if observe_controller is not None else app.observe_controller
+        )
+        self._viewer_controller = (
+            viewer_controller if viewer_controller is not None else app.viewer_controller
+        )
+        self._editor_controller = (
+            editor_controller if editor_controller is not None else app.editor_controller
+        )
+        self._crossmatch_controller = (
+            crossmatch_controller
+            if crossmatch_controller is not None
+            else app.crossmatch_controller
+        )
+        self._solve_controller = (
+            solve_controller if solve_controller is not None else app.solve_controller
         )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
@@ -302,6 +350,13 @@ class SeestarWindow(QMainWindow):
                 view.id,
                 queue_controller=self._queue_controller,
                 observe_controller=self._observe_controller,
+                viewer_controller=self._viewer_controller,
+                editor_controller=self._editor_controller,
+                crossmatch_controller=self._crossmatch_controller,
+                solve_controller=self._solve_controller,
+                # late binding: the toast presenter is created below, after
+                # the view stack (the solve panel only toasts on user actions)
+                show_toast=lambda title: self._toasts.show_toast(title),
                 invoke_on_main=invoke_on_main,
             )
             page.setProperty("view_id", view.id)
@@ -414,6 +469,26 @@ class SeestarWindow(QMainWindow):
     @property
     def observe_controller(self) -> ObserveController:
         return self._observe_controller
+
+    @property
+    def viewer_controller(self) -> ViewerController:
+        """The shared enhance viewer controller (the Enhance page renders it)."""
+        return self._viewer_controller
+
+    @property
+    def editor_controller(self) -> EditorController:
+        """The shared enhance editor controller (the Enhance page binds to it)."""
+        return self._editor_controller
+
+    @property
+    def crossmatch_controller(self) -> CrossmatchController:
+        """The shared cross-match controller (follows the viewer controller)."""
+        return self._crossmatch_controller
+
+    @property
+    def solve_controller(self) -> SolveController:
+        """The shared solve controller (drives the Enhance page's solve panel)."""
+        return self._solve_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

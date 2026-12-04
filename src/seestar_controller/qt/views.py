@@ -15,9 +15,14 @@ by the app's shared
 and
 :class:`~seestar_controller.observing.queue_controller.PlanQueueController`,
 both passed in via :func:`build_view`; fresh controllers are created when
-omitted, so the view also constructs standalone). The other pages are
-placeholder pages until their follow-up migration tickets port
-them (enhance, photometry, lightcurve, H-R diagram, projects).
+omitted, so the view also constructs standalone). The **Enhance** page is
+ported too (pyside6-migration ticket 03 —
+:class:`~seestar_controller.qt.enhance_view.EnhancePage`: the frame list +
+per-op sliders | before/after preview + persistence buttons, with the
+astrometry solve panel below, driven by the shared pure viewer / editor /
+cross-match / solve controllers passed in via :func:`build_view`). The
+other pages are placeholder pages until their follow-up migration tickets
+port them (photometry, lightcurve, H-R diagram, projects).
 
 :func:`build_view` is the factory the app window uses — the Qt counterpart
 of ``seestar_controller.ui.views.build_view``.
@@ -30,10 +35,15 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from seestar_controller.astrometry.controller import SolveController
+from seestar_controller.enhance.editor_controller import EditorController
+from seestar_controller.enhance.viewer_controller import ViewerController
+from seestar_controller.gaia.overlay import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.ui.state import AppState, UnknownViewError, view_by_id
 
+from .enhance_view import EnhancePage
 from .observe_view import ObserveView
 
 #: Minimum content height of a page (pixels) — pages scroll instead of
@@ -80,11 +90,25 @@ class QtObservePage(ObserveView):
         return self._view_id
 
 
+class QtEnhancePage(EnhancePage):
+    """The Enhance page: the ported enhance editor + solve panel (the
+    pure-layer view id ``"enhance"`` is :attr:`EnhancePage.view_id`), so the
+    window can treat every page uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
     queue_controller: PlanQueueController | None = None,
     observe_controller: ObserveController | None = None,
+    viewer_controller: ViewerController | None = None,
+    editor_controller: EditorController | None = None,
+    crossmatch_controller: CrossmatchController | None = None,
+    solve_controller: SolveController | None = None,
+    show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
     invoke_on_main: Any = None,
@@ -96,7 +120,13 @@ def build_view(
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``
-    defaults to).
+    defaults to). ``viewer_controller`` / ``editor_controller`` /
+    ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
+    forwarded to the Enhance page (pyside6-migration ticket 03 — fresh
+    controllers are created when omitted, so the page also constructs
+    standalone); ``invoke_on_main`` is bound to the controllers and widgets
+    that marshal worker-thread results onto the main thread (the app passes
+    its zero-timer :func:`seestar_controller.qt.app.invoke_on_main`).
 
     Standalone fallback: when ``observe_controller`` is omitted, one is
     built over ``app_state`` — or, when that is omitted too, a default
@@ -130,4 +160,19 @@ def build_view(
         return QtObservePage(
             observe_controller, project=project, **kwargs
         )
+    if view_id == "enhance":
+        kwargs = {}
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if editor_controller is not None:
+            kwargs["editor_controller"] = editor_controller
+        if crossmatch_controller is not None:
+            kwargs["crossmatch_controller"] = crossmatch_controller
+        if solve_controller is not None:
+            kwargs["solve_controller"] = solve_controller
+        if show_toast is not None:
+            kwargs["show_toast"] = show_toast
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtEnhancePage(**kwargs)
     return PlaceholderView(view_id)

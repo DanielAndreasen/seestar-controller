@@ -154,6 +154,19 @@ class NotificationToasts:
         """Stop listening on the bus (idempotent)."""
         self._bus.remove_listener(self._on_notification)
 
+    def show_toast(
+        self, title: str, *, severity: NotificationSeverity = NotificationSeverity.INFO
+    ) -> None:
+        """Show an ad-hoc toast with ``title`` — the ``show_toast(title)``
+        callable the app window passes down to views (e.g. the Enhance page's
+        solve panel reports its outcomes through it). Marshalled onto the
+        main thread when called from a worker thread."""
+        self._invoke_on_main(
+            lambda: self._show(
+                Notification(severity, title, "", "gui")  # source: the gui shell
+            )
+        )
+
     # -- internals ---------------------------------------------------------------
 
     def _on_notification(self, notification: Notification) -> None:

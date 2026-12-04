@@ -56,6 +56,9 @@ def qt_app(qapp, tmp_path):
     """
     from types import SimpleNamespace
 
+    from seestar_controller.astrometry import SolveController
+    from seestar_controller.enhance import EditorController, ViewerController
+    from seestar_controller.gaia import CrossmatchController
     from seestar_controller.observing.observe_controller import ObserveController
     from seestar_controller.observing.queue_controller import PlanQueueController
     from seestar_controller.qt.app import invoke_on_main
@@ -76,6 +79,15 @@ def qt_app(qapp, tmp_path):
     observe_controller = ObserveController(
         connection, queue_controller, bus, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 03: the shared enhance-page controllers
+    viewer_controller = ViewerController()
+    editor_controller = EditorController(viewer_controller, invoke_on_main=invoke_on_main)
+    crossmatch_controller = CrossmatchController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    solve_controller = SolveController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -85,6 +97,10 @@ def qt_app(qapp, tmp_path):
         notification_controller=notifications,
         queue_controller=queue_controller,
         observe_controller=observe_controller,
+        viewer_controller=viewer_controller,
+        editor_controller=editor_controller,
+        crossmatch_controller=crossmatch_controller,
+        solve_controller=solve_controller,
     )
 
 
@@ -100,6 +116,10 @@ def window(qt_app):
         notification_bus=qt_app.notification_bus,
         queue_controller=qt_app.queue_controller,
         observe_controller=qt_app.observe_controller,
+        viewer_controller=qt_app.viewer_controller,
+        editor_controller=qt_app.editor_controller,
+        crossmatch_controller=qt_app.crossmatch_controller,
+        solve_controller=qt_app.solve_controller,
     )
     yield win
     win.toasts.detach()
@@ -146,9 +166,12 @@ def test_sidebar_selection_switches_stack_and_pure_state(window):
 
 
 def test_build_view_placeholders_and_unknown_id(qt_app):
+    from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.views import PlaceholderView, build_view
 
-    for view_id in ("enhance", "photometry", "lightcurve", "hr-diagram", "projects"):
+    # observe + enhance are ported (tickets 01 + 03); the rest are placeholders
+    assert isinstance(build_view("enhance"), EnhancePage)
+    for view_id in ("photometry", "lightcurve", "hr-diagram", "projects"):
         page = build_view(view_id)
         assert isinstance(page, PlaceholderView)
         assert page.view_id == view_id
