@@ -157,6 +157,9 @@ class AnnotatedImageView(QWidget):
         layout.addWidget(self._status_label)
 
         self._controller.add_listener(self._on_snapshot)
+        # NB: connected through a lambda — a directly connected bound method
+        # of the dying object is severed before `destroyed` is emitted
+        self.destroyed.connect(lambda *_a: self._on_destroyed())
         self._render(self._controller.snapshot)
 
     # -- public helpers (also used by the widget tests) ------------------------------
@@ -219,9 +222,14 @@ class AnnotatedImageView(QWidget):
         db-owning thread itself — and the pixmap update lands on the main
         thread through ``invoke_on_main``."""
         if self._busy:
-            return
+            return  # a render is in flight; _on_render_done re-checks the key
         controller = self._controller
         snapshot = controller.snapshot
+        # commit the render key only now that the render actually starts — a
+        # snapshot change arriving mid-render leaves the key stale, so the
+        # completion re-renders instead of showing a stale overlay (see
+        # _on_render_done)
+        self._render_key = self._key_of(snapshot)
         project = getattr(controller, "project", None)
         frame_id = snapshot.stack_frame_id
         if project is None or frame_id is None:
@@ -237,10 +245,12 @@ class AnnotatedImageView(QWidget):
             return
         self._busy = True
         self._refresh_button.setEnabled(False)
-        tmp = (
-            Path(tempfile.gettempdir())
-            / f"seestar-qt-annotated-{os.getpid()}-{frame_id}.png"
+        # a private temp file (mkstemp), never a predictable shared path
+        fd, tmp_name = tempfile.mkstemp(
+            prefix="seestar-qt-annotated-", suffix=".png"
         )
+        os.close(fd)
+        tmp = Path(tmp_name)
 
         def work() -> None:
             png = b""
@@ -259,11 +269,23 @@ class AnnotatedImageView(QWidget):
                     tmp.unlink()
                 except OSError:
                     pass
-            self._invoke_on_main(lambda: self._on_render_done(png, error))
+            self._marshal(lambda: self._on_render_done(png, error))
 
         threading.Thread(target=work, name="seestar-qt-annotated", daemon=True).start()
 
     # -- controller listener ---------------------------------------------------------------
+
+    def _marshal(self, fn: Callable[[], None]) -> None:
+        """Queue ``fn`` on the main thread through the injected
+        ``invoke_on_main`` — skipping it when the widget was destroyed
+        meanwhile (a queued zero-timer callback can outlive the widget)."""
+        def run() -> None:
+            try:
+                fn()
+            except RuntimeError:
+                logger.debug("astrometry view callback on a destroyed widget")
+
+        self._invoke_on_main(run)
 
     def _on_snapshot(self, snapshot: SolveSnapshot) -> None:
         """Controller listener: render on the main thread (notifications may
@@ -272,7 +294,12 @@ class AnnotatedImageView(QWidget):
         if threading.get_ident() == self._main_thread_id:
             self._render(snapshot)
         else:
-            self._invoke_on_main(lambda: self._render(snapshot))
+            self._marshal(lambda: self._render(snapshot))
+
+    def _on_destroyed(self, *_args: Any) -> None:
+        """Teardown: stop observing the controller (the GTK original removed
+        its listener on destroy)."""
+        self._controller.remove_listener(self._on_snapshot)
 
     def _key_of(self, snapshot: SolveSnapshot) -> tuple[Any, ...]:
         """The render key of a snapshot: the open stack plus the solve
@@ -290,11 +317,12 @@ class AnnotatedImageView(QWidget):
     def _render(self, snapshot: SolveSnapshot) -> None:
         """Render a frozen snapshot: the WCS-readout info line, and the
         annotated image when the render key changed (a new stack or a new
-        solve)."""
+        solve). The key itself is committed by :meth:`refresh_annotated`
+        only when the render actually starts — a snapshot change arriving
+        while a render is in flight leaves the key stale, so the completion
+        re-renders instead of leaving a stale overlay."""
         self._update_info(snapshot)
-        key = self._key_of(snapshot)
-        if key != self._render_key:
-            self._render_key = key
+        if self._key_of(snapshot) != self._render_key:
             self.refresh_annotated()
 
     def _update_info(self, snapshot: SolveSnapshot) -> None:

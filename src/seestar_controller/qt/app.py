@@ -638,12 +638,14 @@ class SeestarWindow(QMainWindow):
             pass
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Capture the window geometry into the pure layer (persisted on save)."""
+        """Capture the window geometry into the pure layer (persisted on save)
+        and stop the toast presenter's bus subscription (idempotent)."""
         size: QSize = self.size()
         try:
             self._state.set_window_geometry(width=size.width(), height=size.height())
         except Exception:
             logger.debug("could not capture window geometry", exc_info=True)
+        self._toasts.detach()
         super().closeEvent(event)
 
 

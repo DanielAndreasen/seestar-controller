@@ -905,6 +905,9 @@ class SolvePanel(QWidget):
         layout.addWidget(self._status_label)
 
         self._controller.add_listener(self._on_snapshot)
+        # NB: connected through a lambda — a directly connected bound method
+        # of the dying object is severed before `destroyed` is emitted
+        self.destroyed.connect(lambda *_a: self._on_destroyed())
         self._render(self._controller.snapshot)
 
     # -- public helpers (also used by the widget tests) ------------------------------
@@ -1041,6 +1044,11 @@ class SolvePanel(QWidget):
             self._render(snapshot)
         else:
             self._invoke_on_main(lambda: self._render(snapshot))
+
+    def _on_destroyed(self, *_args: Any) -> None:
+        """Teardown: stop observing the controller (the GTK original removed
+        its listener on destroy)."""
+        self._controller.remove_listener(self._on_snapshot)
 
     def _render(self, snapshot: SolveSnapshot) -> None:
         """Render a frozen snapshot: the stack label, the buttons' sensitivity,

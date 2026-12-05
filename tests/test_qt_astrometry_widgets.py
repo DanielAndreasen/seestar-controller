@@ -33,6 +33,7 @@ the render/solve ops run on the worker thread and land on the main thread.
 import io
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -40,7 +41,7 @@ from PIL import Image
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEventLoop
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop
 from PySide6.QtWidgets import QApplication
 from test_astrometry_view import CARDS, REQ_DEC_DEG, REQ_RA_DEG
 from test_qt_enhance_widgets import (
@@ -431,3 +432,127 @@ def test_invoke_on_main_from_worker_thread_lands_on_main_thread(qapp):
         "qt.astrometry_view.invoke_on_main did not deliver the callback on "
         f"the main thread (got {landed!r})"
     )
+
+
+# --- review-fix regressions ---------------------------------------------------------
+
+
+class RaceFakeSolveController:
+    """Duck-typed controller whose FIRST export blocks until the test swaps
+    the snapshot mid-render — reproduces the missed-re-render race: a
+    snapshot change arriving while a render is in flight must still trigger
+    a second render (the render key is committed only when a render starts)."""
+
+    def __init__(self) -> None:
+        self._listeners: list = []
+        self.project = object()
+        self.snapshot = SimpleNamespace(
+            project_name="fake",
+            stack_frame_id=7,
+            stack_label="fake stack",
+            solving=False,
+            solved=None,
+            last_solver=None,
+            last_center=None,
+            last_rms_arcsec=None,
+            last_n_stars=None,
+            status=None,
+            error=None,
+        )
+        self.export_calls = 0
+        self.written: list[bytes] = []
+        self.change_gate = threading.Event()
+
+    def add_listener(self, listener):
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+        return listener
+
+    def remove_listener(self, listener):
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def notify(self) -> None:
+        for listener in list(self._listeners):
+            listener(self.snapshot)
+
+    def export_annotated_png(self, path, **kwargs):
+        self.export_calls += 1
+        call = self.export_calls
+        if call == 1:
+            self.change_gate.wait(timeout=10)  # hold the first render open
+        image = Image.new("RGB", (16, 16), (call * 40 % 255, 20, 30))
+        image.save(path, format="PNG")
+        self.written.append(Path(path).read_bytes())
+        return SimpleNamespace(error=None)
+
+
+def test_snapshot_change_mid_render_is_not_lost(qapp):
+    """Review-fix regression (missed re-render race): a snapshot change
+    delivered while a render is in flight must not be swallowed — the
+    completion sees the stale render key and renders again, so the canvas
+    shows the second (solved) annotated image, not the first one."""
+    from seestar_controller.qt.astrometry_view import AnnotatedImageView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    fake = RaceFakeSolveController()
+    view = AnnotatedImageView(fake, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    try:
+        assert wait_until(qapp, lambda: fake.export_calls == 1)
+        # the snapshot changes mid-render, notified from a worker thread
+        # like a real controller notification
+        fake.snapshot = SimpleNamespace(
+            project_name="fake",
+            stack_frame_id=7,
+            stack_label="fake stack",
+            solving=False,
+            solved=SimpleNamespace(
+                solved_at="2026-11-20T22:05:00",
+                solver="gaia",
+                n_stars=5,
+                rms_arcsec=0.4,
+                center_ra_deg=83.0,
+                center_dec_deg=22.0,
+                cards={},
+            ),
+            last_solver="gaia",
+            last_center=(83.0, 22.0),
+            last_rms_arcsec=0.4,
+            last_n_stars=5,
+            status="solved",
+            error=None,
+        )
+        worker = threading.Thread(target=fake.notify)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        pump(qapp, rounds=20)  # deliver the marshalled listener notification
+        # release the first render: the completion must trigger a second one
+        fake.change_gate.set()
+        assert wait_until(qapp, lambda: fake.export_calls >= 2 and not view.busy)
+        assert view.canvas.has_image()
+        assert len(fake.written) >= 2
+        # the canvas shows the LATEST render, not the stale first one
+        assert view.png_bytes == fake.written[-1]
+        assert view.png_bytes != fake.written[0]
+    finally:
+        fake.change_gate.set()
+        view.deleteLater()
+
+
+def test_annotated_view_stops_listening_on_destroy(qapp):
+    """Review-fix regression (listener teardown): the view removes its
+    controller listener when the widget is destroyed (the GTK original
+    removed its listener on destroy)."""
+    from seestar_controller.qt.astrometry_view import AnnotatedImageView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    fake = FakeSolveController()
+    view = AnnotatedImageView(fake, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    assert wait_until(qapp, lambda: view.canvas.has_image())  # render settled
+    assert view._on_snapshot in fake._listeners
+    view.deleteLater()
+    # process the deferred deletion (not part of AllEvents) -> destroyed
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(qapp)
+    assert fake._listeners == []
