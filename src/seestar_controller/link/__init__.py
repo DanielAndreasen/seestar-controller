@@ -56,8 +56,12 @@ _DEVICE_EXPORTS = (
     "Device",
     "DeviceState",
     "HeaterState",
+    "LpFilterState",
+    "NotIdleError",
     "StackingProgress",
     "GotoTimeoutError",
+    "WheelMoveError",
+    "WheelMoveTimeoutError",
 )
 #: Preview-stream names re-exported lazily from :mod:`.preview`.
 _PREVIEW_EXPORTS = (
@@ -98,7 +102,9 @@ __all__ = [
     "KeyExtractionError",
     "KeyManagementError",
     "LinkTransport",
+    "LpFilterState",
     "MissingKeyError",
+    "NotIdleError",
     "PreviewCallback",
     "PreviewFrame",
     "PreviewStream",
@@ -106,6 +112,8 @@ __all__ = [
     "ReconnectPolicy",
     "RpcError",
     "StackingProgress",
+    "WheelMoveError",
+    "WheelMoveTimeoutError",
     "auth",
     "compat",
     "decode_payload",

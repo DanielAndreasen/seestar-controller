@@ -42,9 +42,20 @@ out-of-range duty with ``state: true`` fails 204, like the real firmware),
 and ``set_setting`` / ``get_setting`` carry the ``heater_enable`` mirror —
 the commands the facade's
 :meth:`~seestar_controller.link.device.Device.set_dew_heater` /
-:meth:`~seestar_controller.link.device.Device.heater_state` use. A method
-listed in :attr:`MockScope.rpc_fail_codes` is answered with the forced
-reply code instead of being served (error-path test knob).
+:meth:`~seestar_controller.link.device.Device.heater_state` use. The
+internal motorized filter wheel is served the same way in every dialect:
+``set_wheel_position`` (POSITIONAL ``[slot]``; 0 dark, 1 IRCUT, 2 LP — the
+reply only STARTS the asynchronous move, reported via pushed ``WheelMove``
+"start"/"complete"/"fail" events), ``get_wheel_position`` (current slot,
+-1 while moving, 318 when :attr:`wheel_available` is False),
+``get_wheel_slot_name``, the ``set_setting {"stack_lenhance": bool}`` key
+(true -> slot 2 LP, false -> slot 1 IRCUT, like the real firmware), and
+``View.lp_filter`` in the fw 9.75 app-state tree follows the wheel slot.
+``iscope_start_view`` / ``set_view_plan`` accept and record the per-target
+``lp_filter`` flag (``iscope_start_view`` also moves the wheel, as the
+firmware does at view start). A method listed in
+:attr:`MockScope.rpc_fail_codes` is answered with the forced reply code
+instead of being served (error-path test knob).
 
 Two firmware dialects are emulated (live-probed against the Seestar S50,
 station mode, fw 9.75, 2026-11-20 — see :mod:`.compat`); the ``firmware=``
@@ -126,6 +137,28 @@ HEATER_OUTPUT = "heater"
 HEATER_ENABLE_SETTING = "heater_enable"
 #: Reply code for a malformed output/setting request.
 INVALID_PARAM_CODE = 102
+
+#: RPCs of the internal motorized filter wheel — unchanged across the
+#: firmware dialects, so served in every mode (like the output/settings
+#: RPCs above); spelled out here so this module stays import-cycle free.
+SET_WHEEL_POSITION_METHOD = "set_wheel_position"
+GET_WHEEL_POSITION_METHOD = "get_wheel_position"
+GET_WHEEL_SLOT_NAME_METHOD = "get_wheel_slot_name"
+#: View/plan start RPCs carrying the per-target ``lp_filter`` flag.
+START_VIEW_METHOD = "iscope_start_view"
+SET_VIEW_PLAN_METHOD = "set_view_plan"
+#: The persistent ``set_setting`` key that moves the wheel (true -> LP).
+STACK_LENHANCE_SETTING = "stack_lenhance"
+#: Pushed event while the wheel moves (``state``: start/complete/fail).
+WHEEL_MOVE_EVENT = "WheelMove"
+#: The 3 wheel slots (spec R22a): 0 dark, 1 IRCUT (UV/IR-cut), 2 LP.
+WHEEL_SLOTS = ("dark", "IRCUT", "LP")
+#: Reply codes of the wheel handlers: 203 already moving, 318 no wheel,
+#: 204 slot out of range, 107 malformed params.
+WHEEL_MOVING_CODE = 203
+NO_WHEEL_CODE = 318
+WHEEL_OUT_OF_RANGE_CODE = compat.OUT_OF_LIMIT_CODE  # 204
+WHEEL_MALFORMED_CODE = 107
 
 #: RPC method names of the legacy (fw < 9.75) dialect.
 LEGACY_METHODS = frozenset(
@@ -259,7 +292,17 @@ class _CommandConnection:
             # plain string param) — wrap it so mapping-based handlers work
             params = {"selector": raw_params}
         else:
-            params = {"args": list(raw_params) if raw_params else []}
+            # positional params (a JSON list, e.g. scope_goto [ra, dec] or
+            # set_wheel_position [2]) are wrapped so the mapping-based
+            # handlers keep working; a bare scalar (set_wheel_position 2,
+            # accepted by the firmware) wraps as a single arg
+            if isinstance(raw_params, (list, tuple)):
+                args = list(raw_params)
+            elif raw_params is None:
+                args = []
+            else:
+                args = [raw_params]
+            params = {"args": args}
 
         delay = self.scope.reply_delay.get(method)
         if delay:
@@ -437,10 +480,32 @@ class MockScope:
             "freq": 1000,
         }
         #: persistent settings served by get_setting / written by set_setting
-        self._settings: dict[str, Any] = {HEATER_ENABLE_SETTING: False}
+        self._settings: dict[str, Any] = {
+            HEATER_ENABLE_SETTING: False,
+            STACK_LENHANCE_SETTING: False,
+        }
         #: method -> reply code to force instead of serving it (test knob
         #: for error paths, checked first in handle_scope_command)
         self.rpc_fail_codes: dict[str, int] = {}
+
+        # -- internal filter wheel ---------------------------------------------
+        self._wheel_lock = threading.Lock()
+        #: current wheel slot (0 dark, 1 IRCUT, 2 LP); while a move runs,
+        #: get_wheel_position reports -1 (tracked via _wheel_moving)
+        self._wheel_position = 1
+        self._wheel_moving = False
+        #: simulated wheel move time in seconds (test knob)
+        self.wheel_move_duration = 0.2
+        #: when False the wheel is absent/closed — get_wheel_position and
+        #: the move RPCs answer 318 (test knob)
+        self.wheel_available = True
+        #: when True the next move ends with a WheelMove "fail" event and
+        #: keeps the old slot (test knob)
+        self.wheel_move_fail = False
+        #: wheel slot names served by get_wheel_slot_name (spec R22a)
+        self.wheel_slots: list[str] = list(WHEEL_SLOTS)
+        #: last accepted set_view_plan params (wire shape, test hook)
+        self.last_view_plan: dict[str, Any] | None = None
 
         # -- frame store (what list_frames / get_frame serve) -----------------
         self._frames_lock = threading.Lock()
@@ -878,7 +943,11 @@ class MockScope:
 
     def _handle_set_setting(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
         """``set_setting``: persistent settings; ``{"heater_enable": bool}``
-        mirrors the dew-heater on/off (what the phone app's toggle shows).
+        mirrors the dew-heater on/off (what the phone app's toggle shows)
+        and ``{"stack_lenhance": bool}`` moves the filter wheel (true ->
+        slot 2 "LP", false -> slot 1 "IRCUT", like the real firmware: the
+        move is asynchronous, reported via ``WheelMove`` events; 203 while
+        already moving, 318 without a wheel, 107 on a non-bool value).
         Other keys are stored and echoed by ``get_setting``."""
         if not isinstance(params, Mapping):
             return True, {"error": "expected object params"}, INVALID_PARAM_CODE
@@ -888,6 +957,24 @@ class MockScope:
                 {"error": f"{HEATER_ENABLE_SETTING} must be a bool"},
                 INVALID_PARAM_CODE,
             )
+        if STACK_LENHANCE_SETTING in params:
+            raw = params[STACK_LENHANCE_SETTING]
+            if isinstance(raw, bool):
+                lp = raw
+            elif isinstance(raw, int):
+                lp = bool(raw)
+            else:
+                return (
+                    True,
+                    {"error": f"{STACK_LENHANCE_SETTING} must be a bool, got {raw!r}"},
+                    WHEEL_MALFORMED_CODE,
+                )
+            handled, result, code = self._wheel_move_to(2 if lp else 1)
+            if code != 0:
+                return handled, result, code
+            with self._heater_lock:
+                self._settings[STACK_LENHANCE_SETTING] = lp
+            return True, 0, 0
         with self._heater_lock:
             self._settings.update(dict(params))
             if HEATER_ENABLE_SETTING in params:
@@ -897,9 +984,155 @@ class MockScope:
     def _handle_get_setting(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
         """``get_setting``: the persistent settings, incl. ``heater_enable``
         (the real scope returns it only when the heater GPIO read succeeds;
-        the mock always does)."""
+        the mock always does) and ``stack_lenhance`` — derived from the
+        wheel position on the real firmware, so the mock derives it too."""
+        with self._wheel_lock:
+            lp_on = self._wheel_position == 2
         with self._heater_lock:
-            return True, dict(self._settings), 0
+            settings = dict(self._settings)
+            settings[STACK_LENHANCE_SETTING] = lp_on
+            return True, settings, 0
+
+    # -- internal filter wheel ---------------------------------------------------
+
+    def _wheel_move_to(self, slot: int) -> tuple[bool, Any, int]:
+        """Start an asynchronous wheel move to ``slot``.
+
+        203 when a move is already running, 318 when the wheel is
+        unavailable (:attr:`wheel_available` False). The reply (code 0)
+        only means the move STARTED — completion is pushed as ``WheelMove``
+        events ("start", then "complete"/"fail" with the position), and
+        ``get_wheel_position`` reports -1 while moving."""
+        with self._wheel_lock:
+            if not self.wheel_available:
+                return True, {"error": "no filter wheel"}, NO_WHEEL_CODE
+            if self._wheel_moving:
+                return True, {"error": "wheel is already moving"}, WHEEL_MOVING_CODE
+            self._wheel_moving = True
+        self.push_event({"Event": WHEEL_MOVE_EVENT, "state": "start", "position": slot})
+        thread = threading.Thread(
+            target=self._wheel_move_worker, args=(slot,), name="mock-wheel", daemon=True
+        )
+        self._threads.append(thread)
+        thread.start()
+        return True, 0, 0
+
+    def _wheel_move_worker(self, slot: int) -> None:
+        """Finish a wheel move after :attr:`wheel_move_duration` seconds:
+        land on ``slot`` and push ``WheelMove`` "complete" (or "fail" when
+        the :attr:`wheel_move_fail` knob is set, keeping the old slot)."""
+        time.sleep(self.wheel_move_duration)
+        if self._stopping.is_set():
+            return
+        fail = self.wheel_move_fail
+        self.wheel_move_fail = False
+        with self._wheel_lock:
+            self._wheel_moving = False
+            if not fail:
+                self._wheel_position = slot
+            position = self._wheel_position
+            lp_on = position == 2
+        with self._heater_lock:
+            self._settings[STACK_LENHANCE_SETTING] = lp_on
+        if fail:
+            self.push_event(
+                {"Event": WHEEL_MOVE_EVENT, "state": "fail", "position": slot}
+            )
+        else:
+            self.push_event(
+                {"Event": WHEEL_MOVE_EVENT, "state": "complete", "position": position}
+            )
+
+    def _handle_set_wheel_position(
+        self, params: Mapping[str, Any]
+    ) -> tuple[bool, Any, int]:
+        """``set_wheel_position``: POSITIONAL ``[slot]`` (a bare int is also
+        accepted by the firmware; on fw >= 2706 a trailing ``"verify"`` is
+        allowed). Slot outside 0..2 -> 204, malformed -> 107, already
+        moving -> 203, no wheel -> 318. The reply only starts the move."""
+        args = params.get("args", [])
+        if (
+            not isinstance(args, (list, tuple))
+            or not args
+            or len(args) > 2
+            or (len(args) == 2 and args[1] != "verify")
+        ):
+            return (
+                True,
+                {"error": f"expected [slot] or [slot, 'verify'], got {args!r}"},
+                WHEEL_MALFORMED_CODE,
+            )
+        raw = args[0]
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return True, {"error": f"slot must be an int, got {raw!r}"}, WHEEL_MALFORMED_CODE
+        if not 0 <= raw < len(self.wheel_slots):
+            return True, {"error": f"slot out of range: {raw}"}, WHEEL_OUT_OF_RANGE_CODE
+        return self._wheel_move_to(raw)
+
+    def _handle_get_wheel_position(
+        self, params: Mapping[str, Any]
+    ) -> tuple[bool, Any, int]:
+        """``get_wheel_position`` -> the current slot; -1 while moving;
+        318 when the wheel is unavailable."""
+        with self._wheel_lock:
+            if not self.wheel_available:
+                return True, {"error": "no filter wheel"}, NO_WHEEL_CODE
+            return True, (-1 if self._wheel_moving else self._wheel_position), 0
+
+    def _handle_get_wheel_slot_name(
+        self, params: Mapping[str, Any]
+    ) -> tuple[bool, Any, int]:
+        """``get_wheel_slot_name`` -> the slot names (``["dark","IRCUT","LP"]``)."""
+        with self._wheel_lock:
+            return True, list(self.wheel_slots), 0
+
+    def _handle_start_view(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``iscope_start_view``: ``{"mode": ..., "lp_filter": bool, ...}``.
+
+        When ``lp_filter`` is present the firmware moves the wheel at view
+        start (true -> slot 2 "LP", false -> slot 1 "IRCUT"), so the mock
+        does too (asynchronous, via ``WheelMove`` events). A non-bool
+        ``lp_filter`` -> 107."""
+        if not isinstance(params, Mapping):
+            return True, {"error": "expected object params"}, INVALID_PARAM_CODE
+        if "lp_filter" in params:
+            raw = params["lp_filter"]
+            if isinstance(raw, bool):
+                lp = raw
+            elif isinstance(raw, int):
+                lp = bool(raw)
+            else:
+                return (
+                    True,
+                    {"error": f"lp_filter must be a bool, got {raw!r}"},
+                    WHEEL_MALFORMED_CODE,
+                )
+            handled, result, code = self._wheel_move_to(2 if lp else 1)
+            if code != 0:
+                return handled, result, code
+        return True, 0, 0
+
+    def _handle_set_view_plan(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``set_view_plan``: ``{"plan_name": str, "list": [{...target...}]}``
+        — each target may carry ``lp_filter`` (after the target's goto the
+        firmware moves the wheel to slot 2 when true; the mock records the
+        plan in :attr:`last_view_plan`). Malformed -> 107."""
+        if not isinstance(params, Mapping) or not isinstance(params.get("list"), list):
+            return (
+                True,
+                {"error": "expected {'plan_name': str, 'list': [...]}, got "
+                 f"{dict(params) if isinstance(params, Mapping) else params!r}"},
+                WHEEL_MALFORMED_CODE,
+            )
+        for entry in params["list"]:
+            if not isinstance(entry, Mapping):
+                return (
+                    True,
+                    {"error": f"plan target must be an object, got {entry!r}"},
+                    WHEEL_MALFORMED_CODE,
+                )
+        self.last_view_plan = copy.deepcopy(dict(params))
+        return True, 0, 0
 
     # -- frame store: add_frame / list_frames / get_frame ---------------------
 
@@ -1062,11 +1295,13 @@ class MockScope:
         mode = state["mode"]
         target = state["target"]
         if mode in ("slewing", "stacking", "parked") or target:
+            with self._wheel_lock:
+                lp_on = self._wheel_position == 2
             view: dict[str, Any] = {
                 "state": "working" if mode in ("slewing", "stacking") else "idle",
                 "mode": "star",
                 "cam_id": 0,
-                "lp_filter": False,
+                "lp_filter": lp_on,
                 "gain": 0,
                 "lapse_ms": 0,
                 "route": [],
@@ -1283,10 +1518,12 @@ class MockScope:
         legacy names answer code 103 (method not found), on ``"legacy"`` the
         fw 9.75 names do; ``"both"`` serves every name. The output-port and
         setting RPCs (``pi_output_set2`` / ``pi_output_get2`` /
-        ``set_setting`` / ``get_setting``) are unchanged across dialects
-        and served in every mode; a method listed in
-        :attr:`rpc_fail_codes` is answered with the forced code instead of
-        being served (error-path test knob).
+        ``set_setting`` / ``get_setting``) and the filter-wheel / view /
+        plan RPCs (``set_wheel_position`` / ``get_wheel_position`` /
+        ``get_wheel_slot_name`` / ``iscope_start_view`` / ``set_view_plan``)
+        are unchanged across dialects and served in every mode; a method
+        listed in :attr:`rpc_fail_codes` is answered with the forced code
+        instead of being served (error-path test knob).
         """
         if method in self.rpc_fail_codes:
             return (
@@ -1324,6 +1561,18 @@ class MockScope:
             return self._handle_set_setting(params)
         if method == GET_SETTING_METHOD:
             return self._handle_get_setting(params)
+
+        # -- internal filter wheel + view/plan start (all dialects) ------------
+        if method == SET_WHEEL_POSITION_METHOD:
+            return self._handle_set_wheel_position(params)
+        if method == GET_WHEEL_POSITION_METHOD:
+            return self._handle_get_wheel_position(params)
+        if method == GET_WHEEL_SLOT_NAME_METHOD:
+            return self._handle_get_wheel_slot_name(params)
+        if method == START_VIEW_METHOD:
+            return self._handle_start_view(params)
+        if method == SET_VIEW_PLAN_METHOD:
+            return self._handle_set_view_plan(params)
 
         # -- legacy dialect (fw < 9.75) ---------------------------------------
         if method == "get_scope_state":

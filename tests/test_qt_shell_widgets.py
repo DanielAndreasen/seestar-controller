@@ -243,6 +243,11 @@ def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, win
     # (the app passes show_toast down through build_view)
     assert page.heater_switch is not None
     assert page.heater_status_label is not None
+    # lp-filter-toggle ticket 01: the LP filter (dual-band) toggle + in-use
+    # status sit next to the dew-heater switch on the Observe page
+    assert page.lp_filter_switch is not None
+    assert page.lp_filter_switch.text() == "LP filter (dual-band)"
+    assert page.lp_filter_status_label is not None
     assert page._show_toast is not None
     page._show_toast("dew heater test toast")
     qt_app.qt_app.processEvents()  # the zero-timer invoke_on_main lands

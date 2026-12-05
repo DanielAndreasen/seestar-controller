@@ -30,6 +30,18 @@ operations in GLOSSARY vocabulary:
   ``set_setting {"heater_enable": bool}``) and read back via
   ``pi_output_get2`` with the ``"heater"`` selector into a
   :class:`HeaterState`, reflected on :attr:`DeviceState.heater`;
+- :meth:`Device.set_lp_filter` / :meth:`Device.lp_filter_state` — the
+  internal LP (dual-band) filter: ``set_setting {"stack_lenhance":
+  bool}`` (wheel slot 2 "LP" / slot 1 "IRCUT"; falls back to
+  ``set_wheel_position [2|1]`` when the setting is unknown), allowed
+  only while the Scope is idle (spec rule R22f), waiting for the
+  asynchronous move (``WheelMove`` "complete" / ``get_wheel_position``
+  != -1); status read back from ``View.lp_filter`` +
+  ``get_wheel_position`` into an :class:`LpFilterState`, reflected on
+  :attr:`DeviceState.lp_filter` / :attr:`DeviceState.wheel_position`;
+- :meth:`Device.start_view` / :meth:`Device.set_view_plan` — the
+  view/plan start paths, both carrying the per-target ``lp_filter`` flag
+  (``iscope_start_view`` params / ``set_view_plan`` ``list[]``);
 - :meth:`Device.download_frames` — download **sub-frames** or **Stacks**
   (GLOSSARY) into a caller-given directory as ``.fits`` + ``.json`` metadata
   sidecar, written atomically (``list_frames`` / ``get_frame`` RPCs on
@@ -81,7 +93,7 @@ import logging
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -137,6 +149,32 @@ HEATER_OUTPUT = "heater"
 #: The persistent ``set_setting`` key mirroring the heater on/off state.
 HEATER_ENABLE_SETTING = "heater_enable"
 
+#: RPC moving the internal filter wheel to a slot; POSITIONAL params
+#: ``[slot]`` (0 = dark, 1 = IRCUT, 2 = LP). The reply only means the move
+#: STARTED — completion arrives as a pushed ``WheelMove`` event.
+SET_WHEEL_POSITION_METHOD = "set_wheel_position"
+#: RPC reading the wheel's current slot; ``-1`` while the wheel is moving.
+GET_WHEEL_POSITION_METHOD = "get_wheel_position"
+#: fw 9.75 live-view start (goto + view in one RPC); carries ``lp_filter``.
+START_VIEW_METHOD = "iscope_start_view"
+#: Plan submission; each ``params.list[]`` target carries ``lp_filter``.
+SET_VIEW_PLAN_METHOD = "set_view_plan"
+#: Persistent ``set_setting`` key that moves the wheel: true -> slot 2
+#: (LP, dual-band), false -> slot 1 (IRCUT, broadband) — what seestar_alp
+#: sends per target.
+STACK_LENHANCE_SETTING = "stack_lenhance"
+#: Pushed event while the wheel moves: ``state`` "start"/"complete"/"fail".
+WHEEL_MOVE_EVENT = "WheelMove"
+#: ``WheelMove`` payload states.
+WHEEL_STATE_COMPLETE = "complete"
+WHEEL_STATE_FAIL = "fail"
+#: The internal 3-slot filter wheel's slots (spec R22a).
+WHEEL_SLOT_DARK = 0
+WHEEL_SLOT_IRCUT = 1
+WHEEL_SLOT_LP = 2
+#: ``get_wheel_position`` result while the wheel is moving.
+WHEEL_POSITION_MOVING = -1
+
 #: Pushed event carrying slew progress; ``state`` is "slewing"/"complete".
 GOTO_EVENT = "ScopeGoto"
 #: Pushed event when the Scope parks.
@@ -170,6 +208,34 @@ RPC_CODE_MESSAGES: dict[int, str] = {
     ),
 }
 
+#: Firmware error codes of the filter-wheel handlers (``set_setting
+#: {"stack_lenhance"}`` / ``set_wheel_position``): 203 the wheel is already
+#: moving, 318 no wheel on this unit, 204 slot out of range, 107 malformed
+#: params. Mapped separately from :data:`RPC_CODE_MESSAGES` because 203/204
+#: mean something different for the wheel than for stacking/paging.
+WHEEL_RPC_CODE_MESSAGES: dict[int, str] = {
+    BUSY_CODE: (
+        "the filter wheel is already moving (code 203) — "
+        "wait for the current move to finish"
+    ),
+    318: "no filter wheel available on this scope (code 318)",
+    compat.OUT_OF_LIMIT_CODE: (
+        "filter wheel slot out of range (code 204) — "
+        "valid slots: 0 (dark), 1 (IRCUT), 2 (LP)"
+    ),
+    107: "malformed filter wheel request (code 107)",
+}
+
+
+def plain_wheel_rpc_message(error: BaseException) -> str | None:
+    """The plain-language message for a known filter-wheel
+    :class:`~seestar_controller.link.transport.RpcError` (codes 203 / 318 /
+    204 / 107 — see :data:`WHEEL_RPC_CODE_MESSAGES`), or ``None`` for any
+    other error."""
+    if isinstance(error, RpcError):
+        return WHEEL_RPC_CODE_MESSAGES.get(error.reply.code)
+    return None
+
 
 def plain_rpc_message(error: BaseException) -> str | None:
     """The plain-language message for a known state-conflict
@@ -182,6 +248,28 @@ def plain_rpc_message(error: BaseException) -> str | None:
 
 class GotoTimeoutError(TimeoutError):
     """The slew to a target did not report arrival within the goto timeout."""
+
+
+class NotIdleError(RuntimeError):
+    """The Scope is not idle — the operation is only allowed while idle.
+
+    Spec rule R22f: the filter wheel slot is set only after any goto, view
+    start, stack start or calibration has finished (the firmware auto-moves
+    the wheel at those moments, so a mid-operation move would be overridden
+    anyway).
+    """
+
+
+class WheelMoveTimeoutError(TimeoutError):
+    """The filter wheel did not report completion within the wheel timeout."""
+
+
+class WheelMoveError(RuntimeError):
+    """The Scope pushed a ``WheelMove`` "fail" event for the requested move."""
+
+    def __init__(self, payload: Mapping[str, Any]) -> None:
+        self.payload = dict(payload)
+        super().__init__(f"filter wheel move failed: {self.payload!r}")
 
 
 @dataclass(frozen=True)
@@ -270,6 +358,27 @@ def _heater_from_output(result: Mapping[str, Any]) -> HeaterState:
 
 
 @dataclass(frozen=True)
+class LpFilterState:
+    """The internal LP (dual-band light-pollution) filter state.
+
+    ``on`` is True when the LP filter is in use — wheel slot 2 ("LP",
+    OIII 30 nm / Hα 20 nm, ``View.lp_filter`` true) — and False for the
+    UV/IR-cut broadband slot 1 ("IRCUT"); None when neither read-back
+    carried the flag. ``wheel_position`` is the last
+    ``get_wheel_position`` slot (None when unknown, e.g. the wheel was
+    still moving — ``get_wheel_position`` reports -1 then).
+    """
+
+    on: bool | None
+    wheel_position: int | None = None
+
+    @property
+    def in_use(self) -> bool:
+        """Whether the LP filter is engaged (False when unknown)."""
+        return self.on is True
+
+
+@dataclass(frozen=True)
 class DeviceState:
     """A snapshot of the Scope's device state.
 
@@ -281,7 +390,12 @@ class DeviceState:
     read back via :meth:`Device.heater_state` / :meth:`Device.set_dew_heater`
     (plain :meth:`Device.state` polls do not issue the extra
     ``pi_output_get2`` RPC; a state result that carries a ``"heater"``
-    mapping is parsed into it).
+    mapping is parsed into it). ``lp_filter`` is the LP (dual-band) filter
+    flag (``View.lp_filter`` on fw 9.75), or None when the state RPC carries
+    none; ``wheel_position`` is the last ``get_wheel_position`` slot read
+    back via :meth:`Device.lp_filter_state` / :meth:`Device.set_lp_filter`
+    (None while unknown/moving — plain :meth:`Device.state` polls do not
+    issue the extra wheel RPC; the last known values are kept across polls).
     """
 
     mode: str
@@ -289,6 +403,8 @@ class DeviceState:
     stacking: StackingProgress
     target_name: str | None = None
     heater: HeaterState | None = None
+    lp_filter: bool | None = None
+    wheel_position: int | None = None
 
     @property
     def ra(self) -> float | None:
@@ -438,7 +554,9 @@ def _parse_app_state(
     fw 9.75 (live-observed — see :func:`_resolve_target_name`), so
     ``goto_hint`` ``(ra, dec, name)`` — the last goto issued through the
     facade — overrides a stale ``View.target_name`` when the reported
-    ``target_ra_dec`` matches its coordinates.
+    ``target_ra_dec`` matches its coordinates. ``View.lp_filter`` (bool) is
+    parsed into :attr:`DeviceState.lp_filter` — the LP (dual-band) filter
+    flag of the current view.
     """
     view = result.get("View") if isinstance(result, Mapping) else None
     view = view if isinstance(view, Mapping) else {}
@@ -471,21 +589,33 @@ def _parse_app_state(
         mode = MODE_PARKED
     else:
         mode = MODE_IDLE
+    lp_raw = view.get("lp_filter")
+    lp_filter = bool(lp_raw) if lp_raw is not None else None
     return DeviceState(
         mode=mode,
         target=target,
         stacking=stacking,
         target_name=_resolve_target_name(target_name, target, goto_hint),
+        lp_filter=lp_filter,
     )
 
 
 class Device:
     """High-level facade over a connected Link to the Scope."""
 
-    def __init__(self, transport: LinkTransport, *, goto_timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        transport: LinkTransport,
+        *,
+        goto_timeout: float = 30.0,
+        wheel_timeout: float = 10.0,
+    ) -> None:
         self._transport = transport
         #: how long :meth:`goto` waits for the arrival event before giving up
         self.goto_timeout = goto_timeout
+        #: how long :meth:`set_lp_filter` waits for the filter-wheel move to
+        #: complete (``WheelMove`` "complete" / ``get_wheel_position`` != -1)
+        self.wheel_timeout = wheel_timeout
         self._state_lock = threading.Lock()
         self._last_state: DeviceState | None = None
         #: last goto issued through :meth:`goto` as ``(ra, dec, name)`` —
@@ -519,6 +649,7 @@ class Device:
         *,
         transport: LinkTransport | None = None,
         goto_timeout: float = 30.0,
+        wheel_timeout: float = 10.0,
         **transport_kwargs: Any,
     ) -> Device:
         """Connect to the Scope at ``ip`` and return a facade with live state.
@@ -527,7 +658,9 @@ class Device:
         transport's own keyword arguments (``pem=``, ``pem_path=``,
         ``private_key=``, timeouts, ...) which are forwarded to
         :class:`LinkTransport`. The signed handshake runs on connect; the
-        Scope's state is read once so the facade starts live.
+        Scope's state is read once so the facade starts live. ``wheel_timeout``
+        tunes how long :meth:`set_lp_filter` waits for the asynchronous
+        wheel move.
 
         Unless a ``transport`` is passed, the facade enables automatic
         reconnect with a default
@@ -548,7 +681,7 @@ class Device:
             transport = LinkTransport(ip, port, **transport_kwargs)
         if not transport.connected:
             transport.connect()
-        device = cls(transport, goto_timeout=goto_timeout)
+        device = cls(transport, goto_timeout=goto_timeout, wheel_timeout=wheel_timeout)
         device.state()  # prime the live state
         logger.info("device facade connected to scope at %s:%s", ip, port)
         return device
@@ -603,7 +736,11 @@ class Device:
         it — see :func:`_parse_app_state`). The dew-heater state is not
         polled here (that would add a ``pi_output_get2`` RPC to every
         poll); ``state().heater`` keeps the last state read back via
-        :meth:`heater_state` / :meth:`set_dew_heater`.
+        :meth:`heater_state` / :meth:`set_dew_heater`. Likewise
+        ``state().lp_filter`` / ``state().wheel_position`` keep the last
+        values read back via :meth:`lp_filter_state` / :meth:`set_lp_filter`
+        (on fw 9.75 ``View.lp_filter`` is parsed from the state RPC itself
+        whenever the ``View`` node is present).
         """
         method, result = compat.call(self._transport, compat.STATE_METHODS)
         with self._state_lock:
@@ -613,10 +750,15 @@ class Device:
             parsed = _parse_app_state(result, goto_hint=goto_hint)
         else:
             parsed = _parse_state(result, goto_hint=goto_hint)
-        if parsed.heater is None and previous is not None:
-            # the state RPC does not carry the heater port — keep the last
-            # known heater state instead of dropping it
-            parsed = replace(parsed, heater=previous.heater)
+        if previous is not None:
+            # the state RPC does not always carry the heater port / the View
+            # node — keep the last known values instead of dropping them
+            if parsed.heater is None:
+                parsed = replace(parsed, heater=previous.heater)
+            if parsed.lp_filter is None:
+                parsed = replace(parsed, lp_filter=previous.lp_filter)
+            if parsed.wheel_position is None:
+                parsed = replace(parsed, wheel_position=previous.wheel_position)
         with self._state_lock:
             self._last_state = parsed
         return parsed
@@ -787,6 +929,203 @@ class Device:
                 )
         self._remember_heater(heater)
         return heater
+
+    # -- LP (dual-band) filter ---------------------------------------------------
+
+    def _remember_lp(self, lp: LpFilterState) -> None:
+        """Fold a read-back LP filter state into the cached last state
+        snapshot (``last_state.lp_filter`` / ``last_state.wheel_position``)."""
+        with self._state_lock:
+            if self._last_state is not None:
+                self._last_state = replace(
+                    self._last_state,
+                    lp_filter=lp.on,
+                    wheel_position=lp.wheel_position,
+                )
+
+    def _get_wheel_position(self, *, timeout: float | None = None) -> int:
+        """One ``get_wheel_position`` RPC -> the current wheel slot (-1 while
+        moving)."""
+        result = self._transport.request(GET_WHEEL_POSITION_METHOD, timeout=timeout)
+        try:
+            return int(result)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"get_wheel_position returned a non-integer: {result!r}"
+            ) from exc
+
+    def set_lp_filter(
+        self,
+        on: bool,
+        *,
+        timeout: float | None = None,
+        wait: bool = True,
+    ) -> LpFilterState:
+        """Switch the internal LP (dual-band) filter on/off — wheel slot 2
+        ("LP") when ``on``, slot 1 ("IRCUT", UV/IR-cut broadband) when off.
+
+        Sends ``set_setting {"stack_lenhance": on}`` (what seestar_alp sends
+        per target; true moves the wheel to slot 2, false to slot 1); when
+        the Scope answers code 103 to that (older firmware), falls back to
+        the explicit ``set_wheel_position [2|1]``. Both moves are
+        asynchronous — the reply only means the move STARTED.
+
+        Gating (spec rule R22f): allowed only while the Scope is **idle** —
+        the firmware auto-moves the wheel on every goto / view start / stack
+        start, so a mid-operation move would be overridden. Raises
+        :class:`NotIdleError` when ``state().mode`` is not idle. Firmware
+        errors propagate as :class:`RpcError` (203 wheel already moving,
+        318 no wheel, 204 slot out of range, 107 malformed — see
+        :func:`plain_wheel_rpc_message`).
+
+        With ``wait`` (default) the call then blocks until the move
+        completes — the pushed ``WheelMove`` "complete" event, with a
+        ``get_wheel_position != -1`` polling fallback — up to
+        :attr:`wheel_timeout` (or ``timeout``); a ``WheelMove`` "fail" event
+        raises :class:`WheelMoveError`, a timeout :class:`WheelMoveTimeoutError`.
+
+        Returns the read-back :class:`LpFilterState` (also remembered on
+        :attr:`last_state`).
+        """
+        on = bool(on)
+        state = self.state()
+        if state.mode != MODE_IDLE:
+            raise NotIdleError(
+                "the LP filter can only be switched while the scope is idle "
+                f"(spec rule R22f), current mode: {state.mode!r}"
+            )
+        slot = WHEEL_SLOT_LP if on else WHEEL_SLOT_IRCUT
+
+        complete = threading.Event()
+        failed: list[Mapping[str, Any]] = []
+
+        def on_wheel_event(event: Event) -> None:
+            move_state = str(event.payload.get("state", ""))
+            if move_state == WHEEL_STATE_COMPLETE:
+                complete.set()
+            elif move_state == WHEEL_STATE_FAIL:
+                failed.append(dict(event.payload))
+                complete.set()
+
+        # Register before sending the request so a fast move cannot be missed.
+        self._transport.add_event_handler(WHEEL_MOVE_EVENT, on_wheel_event)
+        try:
+            try:
+                self._transport.request(
+                    SET_SETTING_METHOD, {STACK_LENHANCE_SETTING: on}, timeout=timeout
+                )
+            except RpcError as exc:
+                if exc.reply.code != compat.METHOD_NOT_FOUND_CODE:
+                    raise
+                # no set_setting.stack_lenhance on this firmware — the
+                # explicit wheel RPC moves the wheel instead
+                self._transport.request(
+                    SET_WHEEL_POSITION_METHOD, [slot], timeout=timeout
+                )
+            if wait:
+                wait_timeout = timeout if timeout is not None else self.wheel_timeout
+                complete.wait(wait_timeout)
+                if failed:
+                    raise WheelMoveError(failed[0])
+                if not complete.is_set():
+                    # Fallback: poll the wheel position in case the event
+                    # was missed — -1 still means "moving".
+                    polled = self._get_wheel_position(timeout=timeout)
+                    if polled == WHEEL_POSITION_MOVING:
+                        raise WheelMoveTimeoutError(
+                            f"filter wheel move to slot {slot} did not complete "
+                            f"within {wait_timeout}s"
+                        )
+        finally:
+            self._transport.remove_event_handler(WHEEL_MOVE_EVENT, on_wheel_event)
+        return self.lp_filter_state(timeout=timeout)
+
+    def lp_filter_state(self, *, timeout: float | None = None) -> LpFilterState:
+        """Read the LP filter state back from the Scope.
+
+        Combines ``get_wheel_position`` (current slot, -1 while moving)
+        with ``View.lp_filter`` (via :meth:`state`): ``on`` is derived from
+        the physical wheel slot (2 = LP) when the position is known —
+        ``View.lp_filter`` is derived from that slot on the firmware anyway —
+        and falls back to the ``View.lp_filter`` flag while the wheel is
+        moving (-1) or the wheel RPC is unusable (e.g. code 318 on units
+        without a wheel). ``wheel_position`` is the slot (None while
+        moving / unknown). The result is remembered on :attr:`last_state`
+        (``state().lp_filter`` / ``state().wheel_position``).
+        """
+        position: int | None
+        try:
+            position = self._get_wheel_position(timeout=timeout)
+        except (RpcError, ValueError):
+            # e.g. 318 no wheel on this unit — the View flag still tells
+            position = None
+        if position == WHEEL_POSITION_MOVING:
+            position = None
+        state = self.state()
+        if position is not None:
+            on = position == WHEEL_SLOT_LP
+        else:
+            on = state.lp_filter
+        lp = LpFilterState(on=on, wheel_position=position)
+        self._remember_lp(lp)
+        return lp
+
+    # -- view / plan start paths ---------------------------------------------------
+
+    def start_view(
+        self,
+        mode: str = "star",
+        *,
+        target_ra_dec: tuple[float, float] | None = None,
+        target_name: str | None = None,
+        lp_filter: bool = False,
+        timeout: float | None = None,
+    ) -> DeviceState:
+        """Start a live view (``iscope_start_view``) — goto + view in one RPC.
+
+        ``lp_filter`` engages the internal LP (dual-band) filter for the
+        view (wheel slot 2) instead of UV/IR-cut (slot 1): it is sent in the
+        request params as ``"lp_filter": bool`` (seestarpy sends the same).
+        ``target_ra_dec`` (ra hours, dec degrees) and ``target_name`` are
+        optional. Returns the state after the start.
+        """
+        params: dict[str, Any] = {"mode": mode, "lp_filter": bool(lp_filter)}
+        if target_ra_dec is not None:
+            ra, dec = target_ra_dec
+            params["target_ra_dec"] = [float(ra), float(dec)]
+        if target_name is not None:
+            params["target_name"] = str(target_name)
+        self._transport.request(START_VIEW_METHOD, params, timeout=timeout)
+        return self.state()
+
+    def set_view_plan(
+        self,
+        targets: Sequence[Mapping[str, Any]],
+        *,
+        plan_name: str = "",
+        lp_filter: bool = False,
+        timeout: float | None = None,
+    ) -> Any:
+        """Submit a view plan (``set_view_plan``) with per-target
+        ``lp_filter``: each entry of ``params.list[]`` carries
+        ``"lp_filter": bool`` — after the target's goto succeeds the
+        firmware moves the wheel to slot 2 (LP) when true, and back on a
+        failed goto. A target mapping that already has an ``lp_filter`` key
+        keeps its own value (per-target override); the ``lp_filter``
+        argument is the default for the rest.
+
+        ``targets`` is a sequence of mappings (``target_name``,
+        ``target_ra_dec``, exposure/gain, ...). Returns the raw RPC result.
+        """
+        entries: list[dict[str, Any]] = []
+        for target in targets:
+            if not isinstance(target, Mapping):
+                raise TypeError(f"plan targets must be mappings, got {target!r}")
+            entry = dict(target)
+            entry.setdefault("lp_filter", bool(lp_filter))
+            entries.append(entry)
+        params = {"plan_name": str(plan_name), "list": entries}
+        return self._transport.request(SET_VIEW_PLAN_METHOD, params, timeout=timeout)
 
     # -- stacking --------------------------------------------------------------
 

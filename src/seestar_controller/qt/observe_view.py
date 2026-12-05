@@ -58,7 +58,16 @@ only place allowed to): it is never imported by the pure layer
   (``pi_output_get2 "heater"``) shown next to it. The switch is scope-gated
   like the night controls (disabled while disconnected / offline), the
   heater state is read back once per connection, and RPC errors revert the
-  switch and go to the toast (``show_toast``).
+  switch and go to the toast (``show_toast``);
+- **LP filter (dual-band) toggle + in-use status** (lp-filter-toggle ticket
+  01) — a second :class:`QCheckBox` right below the dew-heater switch
+  issuing ``set_setting {"stack_lenhance": …}`` (wheel slot 2 "LP" / slot 1
+  "IRCUT") via
+  :meth:`~seestar_controller.link.device.Device.set_lp_filter` on a worker
+  thread, with the in-use status (``View.lp_filter`` + ``get_wheel_position``)
+  shown next to it. The toggle is idle-only (spec rule R22f): disabled while
+  disconnected / offline / busy, and the facade's :class:`NotIdleError` /
+  wheel RPC errors (203/318/204/107) revert the switch and go to the toast.
 
 The widget re-renders on every
 :class:`~seestar_controller.observing.observe_controller.ObserveViewState`
@@ -93,7 +102,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from seestar_controller.link.device import HeaterState, plain_rpc_message
+from seestar_controller.link.device import (
+    HeaterState,
+    LpFilterState,
+    plain_rpc_message,
+    plain_wheel_rpc_message,
+)
 from seestar_controller.observing.observe_controller import (
     ObserveController,
     ObserveStateError,
@@ -134,6 +148,25 @@ HEATER_UNKNOWN_TEXT = "—"
 
 #: Heater status text while a switch RPC is in flight.
 HEATER_PENDING_TEXT = "…"
+
+#: Tooltip of the LP filter switch in connected + idle mode (lp-filter-toggle
+#: ticket 01): the switch issues ``set_setting {"stack_lenhance": …}``
+#: (wheel slot 2 "LP" / slot 1 "IRCUT") through the device facade.
+LP_FILTER_TOOLTIP = (
+    "Toggle the scope's built-in LP (dual-band light-pollution) filter — "
+    "OIII 30 nm / Hα 20 nm, filter-wheel slot 2 ('LP'); off = UV/IR-cut "
+    "broadband (slot 1 'IRCUT'). Only while the scope is idle"
+)
+
+#: Tooltip of the LP filter switch while the scope is busy (spec rule R22f:
+#: the wheel may only be moved while idle).
+LP_BUSY_TOOLTIP = "The LP filter can only be switched while the scope is idle"
+
+#: LP filter status text while the state is unknown / being read back.
+LP_UNKNOWN_TEXT = "—"
+
+#: LP filter status text while a switch RPC is in flight.
+LP_PENDING_TEXT = "…"
 
 #: The toast callable signature: ``show_toast(title: str) -> None`` (same as
 #: :data:`seestar_controller.qt.enhance_view.ShowToast` — duplicated here to
@@ -216,8 +249,8 @@ class ObserveView(QWidget):
     - ``invoke_on_main`` — marshals dialog-presenting callbacks onto the Qt
       main thread (the app binds it to a zero-timer call);
     - ``show_toast`` — an optional ``show_toast(title)`` callable (the window
-      passes its toast presenter); dew-heater RPC errors are reported
-      through it (fallback: the heater status label).
+      passes its toast presenter); dew-heater / LP-filter RPC errors are
+      reported through it (fallback: the respective status label).
     """
 
     def __init__(
@@ -261,6 +294,15 @@ class ObserveView(QWidget):
         self._heater_pending = False
         self._heater_fetched = False
         self._heater_updating = False
+        #: LP filter control state (lp-filter-toggle ticket 01): the last
+        #: read-back :class:`~seestar_controller.link.device.LpFilterState`
+        #: (None until read), whether an LP RPC is in flight on a worker
+        #: thread, whether the current connection's LP state was already
+        #: fetched, and a re-entrancy guard for programmatic switch updates
+        self._lp_state: LpFilterState | None = None
+        self._lp_pending = False
+        self._lp_fetched = False
+        self._lp_updating = False
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -361,6 +403,22 @@ class ObserveView(QWidget):
         heater_row.addWidget(self._heater_status)
         heater_row.addStretch(1)
         left_layout.addLayout(heater_row)
+
+        # LP filter (dual-band) toggle + in-use status (lp-filter-toggle
+        # ticket 01): right below the dew-heater switch; the toggle sends
+        # set_setting {"stack_lenhance": …} through the device facade (on a
+        # worker thread — the RPC blocks on the reply) and is idle-only
+        # (R22f) — gated when busy in _on_state
+        lp_row = QHBoxLayout()
+        self._lp_switch = QCheckBox("LP filter (dual-band)")
+        self._lp_switch.setToolTip(LP_FILTER_TOOLTIP)
+        self._lp_switch.toggled.connect(self._on_lp_toggled)
+        lp_row.addWidget(self._lp_switch)
+        self._lp_status = QLabel(LP_UNKNOWN_TEXT)
+        self._lp_status.setStyleSheet("color: #9a9996;")
+        lp_row.addWidget(self._lp_status)
+        lp_row.addStretch(1)
+        left_layout.addLayout(lp_row)
 
         self._status_label = QLabel("")
         self._status_label.setWordWrap(True)
@@ -516,6 +574,21 @@ class ObserveView(QWidget):
         return self._heater_state
 
     @property
+    def lp_filter_switch(self) -> QCheckBox:
+        """The LP filter (dual-band) on/off toggle (lp-filter-toggle ticket 01)."""
+        return self._lp_switch
+
+    @property
+    def lp_filter_status_label(self) -> QLabel:
+        """The LP filter in-use status label next to the toggle."""
+        return self._lp_status
+
+    @property
+    def lp_filter_state(self) -> LpFilterState | None:
+        """The last read-back LP filter state (None until read back)."""
+        return self._lp_state
+
+    @property
     def preview_label(self) -> QLabel:
         return self._preview_label
 
@@ -632,6 +705,26 @@ class ObserveView(QWidget):
         elif not self._heater_fetched and not self._heater_pending:
             self._heater_fetched = True
             self._fetch_heater_state()
+
+        # LP filter (lp-filter-toggle ticket 01): like the dew heater, but
+        # also gated while the scope is busy — the wheel may only be moved
+        # while idle (spec rule R22f); once per connection the LP state is
+        # read back (async — the RPC must not block the main loop)
+        lp_busy = state.stopping or state.night_active
+        self._lp_switch.setToolTip(
+            OFFLINE_SCOPE_TOOLTIP
+            if gated
+            else (LP_BUSY_TOOLTIP if lp_busy else LP_FILTER_TOOLTIP)
+        )
+        self._lp_switch.setEnabled(connected and not gated and not lp_busy)
+        if not connected:
+            self._lp_fetched = False
+            if self._lp_state is not None:
+                self._lp_state = None
+                self._render_lp()
+        elif not self._lp_fetched and not self._lp_pending:
+            self._lp_fetched = True
+            self._fetch_lp_state()
 
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and
@@ -792,6 +885,123 @@ class ObserveView(QWidget):
             self._show_toast(text)
         else:
             self._heater_status.setText(text)
+
+    # -- LP filter (lp-filter-toggle ticket 01) -------------------------------------
+
+    def _render_lp(self) -> None:
+        """The LP filter in-use status label from the last known state."""
+        if self._lp_state is None or self._lp_state.on is None:
+            self._lp_status.setText(LP_UNKNOWN_TEXT)
+            return
+        pos = self._lp_state.wheel_position
+        slot = f" (slot {pos})" if pos is not None else ""
+        self._lp_status.setText("in use" + slot if self._lp_state.on else "not in use" + slot)
+
+    def _set_lp_switch(self, on: bool) -> None:
+        """Set the LP filter switch programmatically (read-back / revert)
+        without re-triggering the toggle handler."""
+        self._lp_updating = True
+        try:
+            self._lp_switch.setChecked(bool(on))
+        finally:
+            self._lp_updating = False
+
+    def _fetch_lp_state(self) -> None:
+        """Read the LP filter state (``View.lp_filter`` + ``get_wheel_position``
+        via :meth:`Device.lp_filter_state`) on a worker thread — the RPCs
+        block on the scope's reply — and marshal the outcome back through
+        :meth:`_marshal`."""
+        device = self._device()
+        if device is None:
+            return
+        self._lp_pending = True
+
+        def work() -> None:
+            try:
+                lp = device.lp_filter_state()
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - handled on the main thread
+                lp = None
+                error = exc
+            self._marshal(lambda: self._on_lp_read(lp, error))
+
+        threading.Thread(target=work, name="seestar-qt-lp-read", daemon=True).start()
+
+    def _on_lp_read(self, lp: LpFilterState | None, error: BaseException | None) -> None:
+        """The async LP state read-back landed (main thread): show it; a
+        failure just leaves the status unknown."""
+        self._lp_pending = False
+        if lp is None:
+            if error is not None:
+                logger.debug("lp filter state read failed", exc_info=error)
+            return
+        self._lp_state = lp
+        if lp.on is not None:
+            self._set_lp_switch(lp.on)
+        self._render_lp()
+
+    def _on_lp_toggled(self, on: bool) -> None:
+        """The LP filter switch flipped (user action): run
+        ``device.set_lp_filter(on)`` on a worker thread and marshal the
+        outcome back; on error the switch reverts and the error goes to the
+        toast. The facade itself gates on idle (R22f) — a busy scope raises
+        :class:`~seestar_controller.link.device.NotIdleError` there."""
+        if self._lp_updating:
+            return  # programmatic set (read-back / revert) — not a user action
+        device = self._device()
+        if device is None:
+            # not connected (the gating should have disabled the switch)
+            self._set_lp_switch(not on)
+            return
+        self._lp_pending = True
+        self._lp_status.setText(LP_PENDING_TEXT)
+
+        def work() -> None:
+            try:
+                lp = device.set_lp_filter(on)
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - toasted on the main thread
+                lp = None
+                error = exc
+            self._marshal(lambda: self._on_lp_set(on, lp, error))
+
+        threading.Thread(target=work, name="seestar-qt-lp-filter", daemon=True).start()
+
+    def _on_lp_set(
+        self, requested: bool, lp: LpFilterState | None, error: BaseException | None
+    ) -> None:
+        """The set_lp_filter RPC landed (main thread): apply the read-back
+        state, or revert the switch and toast the error."""
+        self._lp_pending = False
+        if lp is None or error is not None:
+            last_known = self._lp_state.on if self._lp_state is not None else None
+            self._set_lp_switch(last_known if last_known is not None else not requested)
+            self._render_lp()
+            self._toast_lp_error(error)
+            return
+        self._lp_state = lp
+        if lp.on is not None:
+            self._set_lp_switch(lp.on)
+        self._render_lp()
+
+    def _toast_lp_error(self, error: BaseException | None) -> None:
+        """An LP filter RPC error goes to the toast (``show_toast``) —
+        wheel-specific codes 203/318/204/107 get their plain-language
+        message, the NotIdleError (R22f) its own; without a toast
+        presenter it lands on the LP status label."""
+        if error is None:
+            text = "LP filter switch failed"
+        else:
+            plain = plain_wheel_rpc_message(error) or plain_rpc_message(error)
+            text = (
+                plain
+                if plain is not None
+                else f"LP filter switch failed: {error}"
+            )
+        if self._show_toast is not None:
+            self._show_toast(text)
+        else:
+            self._lp_status.setText(text)
 
 
     # -- button handlers -----------------------------------------------------------------

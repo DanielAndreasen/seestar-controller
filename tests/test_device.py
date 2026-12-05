@@ -8,12 +8,18 @@ import pytest
 from seestar_controller.link.device import (
     GOTO_EVENT,
     PARK_EVENT,
+    WHEEL_MOVE_EVENT,
     Device,
     DeviceState,
     GotoTimeoutError,
     HeaterState,
+    LpFilterState,
+    NotIdleError,
     StackingProgress,
+    WheelMoveError,
+    WheelMoveTimeoutError,
     connect,
+    plain_wheel_rpc_message,
 )
 from seestar_controller.link.transport import RpcError
 
@@ -327,6 +333,255 @@ def test_dew_heater_works_on_the_975_dialect(keypair):
             assert d.set_dew_heater(True).state is True
             assert scope.last_wire_params["pi_output_set2"] == {"heater": {"state": True}}
             assert d.heater_state().state is True
+        finally:
+            d.disconnect()
+    finally:
+        scope.stop()
+
+
+# --- LP (dual-band) filter (lp-filter-toggle ticket 01) -----------------------
+
+
+@pytest.fixture()
+def lp_device(transport, mock_scope):
+    """A Device facade with a fast mock wheel move."""
+    mock_scope.slew_duration = 0.05
+    mock_scope.wheel_move_duration = 0.05
+    d = Device.connect("127.0.0.1", transport=transport, goto_timeout=2.0)
+    yield d
+    d.disconnect()
+
+
+def test_lp_filter_round_trip_on_off(lp_device, mock_scope):
+    """set_lp_filter issues set_setting {"stack_lenhance": …} and waits for
+    the WheelMove "complete" event; the read-back lands on DeviceState."""
+    # initial read-back: off, wheel at slot 1 (IRCUT)
+    lp = lp_device.lp_filter_state()
+    assert lp == LpFilterState(on=False, wheel_position=1)
+    assert lp.in_use is False
+    assert mock_scope.last_wire_params["get_wheel_position"] in (None, {})  # no params
+    assert lp_device.last_state.lp_filter is False
+    assert lp_device.last_state.wheel_position == 1
+
+    wheel_events: list = []
+    done = threading.Event()
+
+    def on_wheel(event):
+        wheel_events.append(event)
+        if event.payload.get("state") == "complete":
+            done.set()
+
+    lp_device.add_event_handler(WHEEL_MOVE_EVENT, on_wheel)
+    lp = lp_device.set_lp_filter(True)
+    assert done.wait(timeout=3), "no WheelMove complete event"
+    assert lp.on is True and lp.in_use is True
+    assert lp.wheel_position == 2
+    # the wire command: set_setting stack_lenhance (wheel slot 2)
+    assert mock_scope.last_wire_params["set_setting"] == {"stack_lenhance": True}
+    assert [e.payload.get("state") for e in wheel_events] == ["start", "complete"]
+    assert wheel_events[-1].payload["position"] == 2
+    # the read-back is remembered on the state snapshot (and survives polls)
+    assert lp_device.last_state.lp_filter is True
+    assert lp_device.last_state.wheel_position == 2
+    assert lp_device.state().lp_filter is True
+
+    lp = lp_device.set_lp_filter(False)
+    assert lp == LpFilterState(on=False, wheel_position=1)
+    assert mock_scope.last_wire_params["set_setting"] == {"stack_lenhance": False}
+    assert lp_device.state().lp_filter is False
+    assert lp_device.state().wheel_position == 1
+
+
+def test_lp_filter_falls_back_to_set_wheel_position_on_103(lp_device, mock_scope):
+    """When the scope answers 103 to set_setting (older firmware without the
+    stack_lenhance key), the facade sends set_wheel_position [2|1] instead."""
+    mock_scope.rpc_fail_codes["set_setting"] = 103
+    lp = lp_device.set_lp_filter(True)
+    assert lp.on is True and lp.wheel_position == 2
+    assert mock_scope.last_wire_params["set_wheel_position"] == [2]  # positional list
+    lp = lp_device.set_lp_filter(False)
+    assert lp.on is False and lp.wheel_position == 1
+    assert mock_scope.last_wire_params["set_wheel_position"] == [1]
+
+
+def test_lp_filter_gated_while_not_idle(lp_device, mock_scope):
+    """Spec rule R22f: the wheel may only be moved while idle — set_lp_filter
+    raises NotIdleError while stacking or slewing, and sends nothing."""
+    lp_device.start_stack(10.0, 80)
+    try:
+        with pytest.raises(NotIdleError) as excinfo:
+            lp_device.set_lp_filter(True)
+        assert "idle" in str(excinfo.value) and "stacking" in str(excinfo.value)
+        # nothing was sent to the scope (client-side gate)
+        assert "set_setting" not in mock_scope.last_wire_params
+    finally:
+        lp_device.stop_stack()
+    # while slewing
+    mock_scope.slew_duration = 0.6
+    slew = threading.Thread(target=lambda: lp_device.goto(1.0, 2.0))
+    slew.start()
+    try:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not lp_device.state().slewing:
+            time.sleep(0.01)
+        assert lp_device.state().slewing
+        with pytest.raises(NotIdleError):
+            lp_device.set_lp_filter(True)
+    finally:
+        slew.join(timeout=5)
+    assert not slew.is_alive()
+    # idle again: the toggle works
+    assert lp_device.set_lp_filter(True).on is True
+
+
+def test_lp_filter_firmware_error_codes_raise_rpc_error(lp_device, mock_scope):
+    """The wheel handler error codes 203/318/204/107 propagate as RpcError
+    and get a plain-language message via plain_wheel_rpc_message."""
+    for code, needle in (
+        (203, "already moving"),
+        (318, "no filter wheel"),
+        (204, "out of range"),
+        (107, "malformed"),
+    ):
+        mock_scope.rpc_fail_codes["set_setting"] = code
+        with pytest.raises(RpcError) as excinfo:
+            lp_device.set_lp_filter(True)
+        assert excinfo.value.reply.code == code
+        message = plain_wheel_rpc_message(excinfo.value)
+        assert message is not None and needle in message and f"code {code}" in message
+        # the wheel did not move
+        assert lp_device.lp_filter_state().wheel_position == 1
+    del mock_scope.rpc_fail_codes["set_setting"]
+    # unknown codes get no wheel-specific message
+    mock_scope.rpc_fail_codes["set_setting"] = 500
+    with pytest.raises(RpcError) as excinfo:
+        lp_device.set_lp_filter(True)
+    assert plain_wheel_rpc_message(excinfo.value) is None
+    assert plain_wheel_rpc_message(RuntimeError("boom")) is None
+    del mock_scope.rpc_fail_codes["set_setting"]
+
+
+def test_lp_filter_wheel_move_fail_event_raises(lp_device, mock_scope):
+    """A pushed WheelMove "fail" event raises WheelMoveError (and the wheel
+    keeps its old slot)."""
+    mock_scope.wheel_move_fail = True
+    with pytest.raises(WheelMoveError) as excinfo:
+        lp_device.set_lp_filter(True)
+    assert excinfo.value.payload["state"] == "fail"
+    assert lp_device.lp_filter_state().wheel_position == 1
+
+
+def test_lp_filter_wait_timeout(lp_device, mock_scope):
+    """When the move does not complete within the wheel timeout (event AND
+    get_wheel_position polling both still "moving"), WheelMoveTimeoutError."""
+    mock_scope.wheel_move_duration = 1.0
+    lp_device.wheel_timeout = 0.2
+    with pytest.raises(WheelMoveTimeoutError) as excinfo:
+        lp_device.set_lp_filter(True)
+    assert isinstance(excinfo.value, TimeoutError)
+    assert lp_device.connected  # a wheel timeout is not a connection loss
+
+
+def test_lp_filter_no_wait_returns_immediately(lp_device, mock_scope):
+    """wait=False sends the command and reads back without waiting for the
+    move (the wheel may still report -1 / moving -> wheel_position None)."""
+    mock_scope.wheel_move_duration = 0.8
+    lp = lp_device.set_lp_filter(True, wait=False)
+    # the move is still running: position unknown (-1 -> None), the View
+    # flag is not on the legacy state RPC, so on is None
+    assert lp.wheel_position is None
+    assert mock_scope.last_wire_params["set_setting"] == {"stack_lenhance": True}
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if lp_device.lp_filter_state().wheel_position == 2:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("wheel never reached slot 2")
+    assert lp_device.lp_filter_state().on is True
+
+
+def test_start_view_passes_lp_filter(lp_device, mock_scope):
+    """iscope_start_view carries "lp_filter" in its params (and the mock
+    moves the wheel at view start, like the firmware)."""
+    lp_device.start_view(
+        "star", target_ra_dec=(5.5, 12.25), target_name="M 31", lp_filter=True
+    )
+    assert mock_scope.last_wire_params["iscope_start_view"] == {
+        "mode": "star",
+        "lp_filter": True,
+        "target_ra_dec": [5.5, 12.25],
+        "target_name": "M 31",
+    }
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if lp_device.lp_filter_state().on is True:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("view start did not engage the LP filter")
+    assert lp_device.lp_filter_state().wheel_position == 2
+    # default: lp_filter False
+    lp_device.start_view("star")
+    assert mock_scope.last_wire_params["iscope_start_view"] == {
+        "mode": "star",
+        "lp_filter": False,
+    }
+
+
+def test_set_view_plan_passes_per_target_lp_filter(lp_device, mock_scope):
+    """set_view_plan carries lp_filter per target in params.list[]; a target
+    that already has the key keeps its own value."""
+    lp_device.set_view_plan(
+        [
+            {"target_name": "M 31", "target_ra_dec": [0.7, 41.2]},
+            {"target_name": "M 42", "target_ra_dec": [1.4, -5.4], "lp_filter": False},
+        ],
+        plan_name="night-1",
+        lp_filter=True,
+    )
+    wire = mock_scope.last_wire_params["set_view_plan"]
+    assert wire["plan_name"] == "night-1"
+    assert wire["list"][0]["lp_filter"] is True  # default applied
+    assert wire["list"][1]["lp_filter"] is False  # per-target override kept
+    assert mock_scope.last_view_plan == wire
+    # invalid target entries are rejected client-side
+    with pytest.raises(TypeError):
+        lp_device.set_view_plan(["M 31"], lp_filter=True)
+
+
+def test_lp_filter_works_on_the_975_dialect(keypair):
+    """The wheel RPCs are unchanged on fw 9.75 — and there View.lp_filter is
+    parsed from the app-state tree itself."""
+    from seestar_controller.link.mock_scope import MockScope
+
+    private_pem, public_pem = keypair
+    scope = MockScope("127.0.0.1", 0, 0, 0, public_pem=public_pem, firmware="9.75")
+    scope.wheel_move_duration = 0.05
+    scope.slew_duration = 0.05
+    scope.start()
+    try:
+        d = Device.connect(
+            "127.0.0.1",
+            scope.command_port,
+            pem=private_pem,
+            heartbeat_interval=0.1,
+            request_timeout=2.0,
+        )
+        try:
+            assert d.set_lp_filter(True).on is True
+            assert scope.last_wire_params["set_setting"] == {"stack_lenhance": True}
+            # a goto makes the mock's View node appear -> View.lp_filter parsed
+            d.goto(5.5, 12.25)
+            state = d.state()
+            assert state.lp_filter is True
+            assert state.wheel_position == 2
+            assert d.lp_filter_state() == LpFilterState(on=True, wheel_position=2)
+            assert d.set_lp_filter(False).on is False
+            assert d.state().lp_filter is False
+            # start_view on 9.75 carries lp_filter too
+            d.start_view("star", lp_filter=True)
+            assert scope.last_wire_params["iscope_start_view"]["lp_filter"] is True
         finally:
             d.disconnect()
     finally:

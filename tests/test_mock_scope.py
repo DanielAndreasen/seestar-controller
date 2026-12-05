@@ -437,3 +437,205 @@ def test_rpc_fail_codes_knob_forces_error_replies(transport, mock_scope):
     assert e.value.reply.code == 204
     # the heater was NOT switched
     assert transport.request("pi_output_get2", "heater")["state"] is False
+
+
+# --- internal filter wheel + view/plan start (lp-filter-toggle ticket 01) -----
+
+
+def test_set_wheel_position_round_trip_and_wheel_move_events(transport, mock_scope):
+    """set_wheel_position [slot] starts an asynchronous move: the reply is 0
+    immediately, get_wheel_position reports -1 while moving, WheelMove
+    start/complete events are pushed, and the slot lands afterwards."""
+    import threading
+    import time
+
+    mock_scope.wheel_move_duration = 0.3
+    events: list = []
+    complete = threading.Event()
+
+    def on_wheel(event):
+        events.append(dict(event.payload))
+        if event.payload.get("state") == "complete":
+            complete.set()
+
+    transport.add_event_handler("WheelMove", on_wheel)
+    assert transport.request("set_wheel_position", [2]) == 0
+    assert mock_scope.last_wire_params["set_wheel_position"] == [2]  # positional list
+    # while moving: -1
+    assert transport.request("get_wheel_position") == -1
+    assert complete.wait(timeout=3), "no WheelMove complete event"
+    assert [e.get("state") for e in events] == ["start", "complete"]
+    assert events[-1]["position"] == 2
+    assert transport.request("get_wheel_position") == 2
+    # back to IRCUT
+    transport.request("set_wheel_position", [1])
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if transport.request("get_wheel_position") == 1:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("wheel never returned to slot 1")
+    # slot names (R22a)
+    assert transport.request("get_wheel_slot_name") == ["dark", "IRCUT", "LP"]
+    # [slot, "verify"] (fw >= 2706 style) is accepted
+    assert transport.request("set_wheel_position", [2, "verify"]) == 0
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if transport.request("get_wheel_position") == 2:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("wheel never reached slot 2 via [2, 'verify']")
+
+
+def test_set_wheel_position_validation(transport, mock_scope):
+    """Out-of-range slot -> 204; malformed params -> 107; already moving ->
+    203; no wheel -> 318 (wheel_available=False)."""
+    import time
+
+    from seestar_controller.link.transport import RpcError
+
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", [3])
+    assert e.value.reply.code == 204
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", ["LP"])
+    assert e.value.reply.code == 107
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", [])
+    assert e.value.reply.code == 107
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", [2, "bogus"])
+    assert e.value.reply.code == 107
+    # 203 while a move runs
+    mock_scope.wheel_move_duration = 0.5
+    assert transport.request("set_wheel_position", [2]) == 0
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", [1])
+    assert e.value.reply.code == 203
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if transport.request("get_wheel_position") == 2:
+            break
+        time.sleep(0.05)
+    # 318 without a wheel
+    mock_scope.wheel_available = False
+    with pytest.raises(RpcError) as e:
+        transport.request("get_wheel_position")
+    assert e.value.reply.code == 318
+    with pytest.raises(RpcError) as e:
+        transport.request("set_wheel_position", [2])
+    assert e.value.reply.code == 318
+    mock_scope.wheel_available = True
+
+
+def test_set_setting_stack_lenhance_moves_wheel_and_view_lp_filter(keypair):
+    """set_setting {"stack_lenhance": bool} moves the wheel (true -> slot 2
+    "LP", false -> slot 1 "IRCUT") asynchronously; get_setting derives
+    stack_lenhance from the wheel position; on fw 9.75 the app-state View
+    carries lp_filter accordingly."""
+    import time
+
+    from seestar_controller.link.mock_scope import MockScope
+    from seestar_controller.link.transport import LinkTransport, RpcError
+
+    _private_pem, public_pem = keypair
+    scope = MockScope(
+        "127.0.0.1", 0, 0, 0, public_pem=public_pem, firmware="9.75", frame_interval=0.01
+    )
+    scope.wheel_move_duration = 0.05
+    scope.start()
+    try:
+        private_pem, _ = keypair
+        t = LinkTransport(
+            "127.0.0.1", scope.command_port, pem=private_pem,
+            heartbeat_interval=0.1, request_timeout=2.0,
+        )
+        t.connect()
+        try:
+            assert t.request("get_setting")["stack_lenhance"] is False
+            assert t.request("set_setting", {"stack_lenhance": True}) == 0
+            assert scope.last_wire_params["set_setting"] == {"stack_lenhance": True}
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if t.request("get_wheel_position") == 2:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("wheel never reached slot 2")
+            assert t.request("get_setting")["stack_lenhance"] is True
+            # View.lp_filter follows the wheel slot (View appears with a target)
+            scope.begin_goto(5.5, 12.25)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                tree = t.request("iscope_get_app_state")
+                if tree.get("View", {}).get("lp_filter") is True:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("View.lp_filter never flipped to True")
+            t.request("set_setting", {"stack_lenhance": False})
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                tree = t.request("iscope_get_app_state")
+                if tree.get("View", {}).get("lp_filter") is False and t.request("get_wheel_position") == 1:
+                    break
+                time.sleep(0.05)
+            else:
+                raise AssertionError("View.lp_filter never flipped back to False")
+            # malformed value -> 107
+            with pytest.raises(RpcError) as e:
+                t.request("set_setting", {"stack_lenhance": "yes"})
+            assert e.value.reply.code == 107
+        finally:
+            t.disconnect()
+    finally:
+        scope.stop()
+
+
+def test_start_view_and_set_view_plan_accept_lp_filter(transport, mock_scope):
+    """iscope_start_view moves the wheel when lp_filter is present (like the
+    firmware at view start); set_view_plan records the per-target lp_filter."""
+    import time
+
+    from seestar_controller.link.transport import RpcError
+
+    mock_scope.wheel_move_duration = 0.05
+    assert transport.request(
+        "iscope_start_view",
+        {"mode": "star", "lp_filter": True, "target_ra_dec": [5.5, 12.25], "target_name": "M 31"},
+    ) == 0
+    assert mock_scope.last_wire_params["iscope_start_view"] == {
+        "mode": "star",
+        "lp_filter": True,
+        "target_ra_dec": [5.5, 12.25],
+        "target_name": "M 31",
+    }
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if transport.request("get_wheel_position") == 2:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("view start did not move the wheel to slot 2")
+    with pytest.raises(RpcError) as e:
+        transport.request("iscope_start_view", {"mode": "star", "lp_filter": "yes"})
+    assert e.value.reply.code == 107
+
+    plan = {
+        "plan_name": "night-1",
+        "list": [
+            {"target_name": "M 31", "target_ra_dec": [0.7, 41.2], "lp_filter": True},
+            {"target_name": "M 42", "lp_filter": False},
+        ],
+    }
+    assert transport.request("set_view_plan", plan) == 0
+    assert mock_scope.last_wire_params["set_view_plan"] == plan
+    assert mock_scope.last_view_plan == plan
+    with pytest.raises(RpcError) as e:
+        transport.request("set_view_plan", {"plan_name": "x", "list": ["M 31"]})
+    assert e.value.reply.code == 107
+    with pytest.raises(RpcError) as e:
+        transport.request("set_view_plan", {"plan_name": "x"})
+    assert e.value.reply.code == 107

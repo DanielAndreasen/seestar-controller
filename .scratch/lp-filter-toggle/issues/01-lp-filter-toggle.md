@@ -6,9 +6,9 @@
 
 **Status:** ready-for-agent
 
-- [ ] `link/device.py`: `Device.set_lp_filter(on: bool)`, wheel position / lp_filter state on `DeviceState`; gating while mode != idle
-- [ ] `link/mock_scope.py`: wheel slots, `set_wheel_position`, `set_setting.stack_lenhance`, `WheelMove`/`get_wheel_position`, `View.lp_filter` read-back
-- [ ] Observe tab UI: toggle + status, gated when busy/disconnected, error toasts
-- [ ] `lp_filter` param on view/plan start paths
-- [ ] Tests: mock round-trip, busy-gating, error codes, view/plan param; full suite green; ty/ruff clean
-- [ ] Research reference: `.scratch/internal-filter-research/findings.md`
+- [x] `link/device.py`: `Device.set_lp_filter(on: bool)`, wheel position / lp_filter state on `DeviceState`; gating while mode != idle
+- [x] `link/mock_scope.py`: wheel slots, `set_wheel_position`, `set_setting.stack_lenhance`, `WheelMove`/`get_wheel_position`, `View.lp_filter` read-back
+- [x] Observe tab UI: toggle + status, gated when busy/disconnected, error toasts
+- [x] `lp_filter` param on view/plan start paths
+- [x] Tests: mock round-trip, busy-gating, error codes, view/plan param; full suite green; ty/ruff clean
+- [x] Research reference: `.scratch/internal-filter-research/findings.md`

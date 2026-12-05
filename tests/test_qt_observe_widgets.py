@@ -30,6 +30,13 @@ marshalled onto the main thread, flipping the switch runs
 ``_marshal``, a failing RPC reverts the switch and toasts the error, the
 switch is scope-gated (disabled while disconnected / offline), and the
 worker-thread / destroyed-widget / listener-teardown regressions hold.
+The LP filter (dual-band) toggle (lp-filter-toggle ticket 01) is covered the
+same way, next to the dew-heater switch: the in-use status is read back once
+per connection on a worker thread, flipping the switch runs
+``device.set_lp_filter`` on a worker thread with the outcome landed via
+``_marshal``, errors (incl. the idle-only NotIdleError, R22f) revert the
+switch and toast, and the switch is gated while disconnected / offline /
+busy.
 """
 
 import dataclasses
@@ -49,7 +56,7 @@ from test_qt_enhance_widgets import pump
 
 from seestar_controller.catalog.coords import J2000Coord
 from seestar_controller.catalog.simbad import NameNotFoundError
-from seestar_controller.link.device import HeaterState
+from seestar_controller.link.device import HeaterState, LpFilterState, NotIdleError
 from seestar_controller.link.image import Frame
 from seestar_controller.link.preview import PreviewFrame, decode_payload
 from seestar_controller.observing import (
@@ -873,4 +880,207 @@ def test_observe_view_heater_marshal_worker_thread_and_destroyed_widget(qapp, co
     captured[0]()  # the guard swallows the RuntimeError — must not raise
     # the real render path on the destroyed widget is guarded as well
     view._marshal(lambda: view.heater_status_label.setText("boom"))
+    pump(qapp)
+
+
+# --- LP filter (dual-band) toggle + in-use status (lp-filter-toggle ticket 01) --
+
+
+class FakeLpDevice:
+    """Duck-typed device facade for the LP filter widget tests — no network,
+    no scope: records the calls, serves a crafted LP filter state, can fail."""
+
+    def __init__(self, *, on: bool = False, position: int = 1, error: Exception | None = None):
+        self._on = on
+        self._position = position
+        self._error = error
+        self.calls: list[bool] = []
+        self.call_threads: list[int] = []
+        self.reads = 0
+
+    def lp_filter_state(self) -> LpFilterState:
+        self.reads += 1
+        if self._error is not None:
+            raise self._error
+        return LpFilterState(on=self._on, wheel_position=self._position)
+
+    def set_lp_filter(self, on: bool) -> LpFilterState:
+        self.calls.append(bool(on))
+        self.call_threads.append(threading.get_ident())
+        if self._error is not None:
+            raise self._error
+        self._on = bool(on)
+        self._position = 2 if on else 1
+        return self.lp_filter_state()
+
+
+@pytest.fixture()
+def lp_device():
+    return FakeLpDevice()
+
+
+@pytest.fixture()
+def lp_stub(controller, lp_device):
+    """A stub observe controller whose connection carries the fake LP device."""
+    return StubObserveController(controller, project=object(), device=lp_device)
+
+
+@pytest.fixture()
+def lp_view(qapp, lp_stub):
+    """An ObserveView wired like the app wires it: the zero-timer
+    ``invoke_on_main`` and a recording ``show_toast``."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    toasts: list[str] = []
+    view = ObserveView(lp_stub, invoke_on_main=invoke_on_main, show_toast=toasts.append)
+    yield view, toasts
+    view.deleteLater()
+    pump(qapp)
+
+
+def test_observe_view_lp_state_read_back_on_connect(qapp, lp_stub, lp_view, lp_device):
+    """While connected, the view reads the LP filter state once (async, off
+    the main loop) and shows the in-use status + switch position."""
+    view, _toasts = lp_view
+    assert view.lp_filter_switch.isEnabled()  # connected + idle -> open
+    assert view.lp_filter_switch.text() == "LP filter (dual-band)"
+    assert view.lp_filter_status_label.text() in ("—", "not in use (slot 1)")
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "not in use (slot 1)")
+    assert lp_device.reads >= 1
+    assert not view.lp_filter_switch.isChecked()
+    assert view.lp_filter_state == LpFilterState(on=False, wheel_position=1)
+
+
+def test_observe_view_lp_toggle_drives_device_on_worker_thread(qapp, lp_stub, lp_view, lp_device):
+    """Flipping the switch runs ``device.set_lp_filter(on)`` on a worker
+    thread and the read-back lands on the main thread via the marshalled
+    callback; the status shows the in-use state."""
+    view, toasts = lp_view
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "not in use (slot 1)")
+
+    landed_idents: list[int] = []
+    original = view._on_lp_set
+
+    def spy(*args):
+        landed_idents.append(threading.get_ident())
+        original(*args)
+
+    view._on_lp_set = spy  # looked up at call time inside the worker lambda
+    view.lp_filter_switch.setChecked(True)  # the user action
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "in use (slot 2)")
+    assert lp_device.calls == [True]
+    # the RPC ran on a worker thread, the outcome landed on the main thread
+    assert lp_device.call_threads[0] != threading.main_thread().ident
+    assert landed_idents == [threading.main_thread().ident]
+    assert view.lp_filter_switch.isChecked()
+    assert view.lp_filter_state == LpFilterState(on=True, wheel_position=2)
+    assert toasts == []
+
+
+def test_observe_view_lp_error_toasts_and_reverts(qapp, lp_stub, lp_view, lp_device):
+    """A failing set_lp_filter reverts the switch to the last known state
+    and reports the error through the toast (show_toast)."""
+    view, toasts = lp_view
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "not in use (slot 1)")
+    view.lp_filter_switch.setChecked(True)  # switch on first (last known state: on)
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "in use (slot 2)")
+    assert view.lp_filter_switch.isChecked()
+
+    lp_device._error = RuntimeError("scope unreachable")
+    view.lp_filter_switch.setChecked(False)  # user tries to switch off -> fails
+    assert wait_until(qapp, lambda: bool(toasts))
+    assert lp_device.calls == [True, False]  # the successful on, then the failed off
+    assert "scope unreachable" in toasts[-1]
+    # the switch reverted to the last known state (on) and the status shows it
+    assert view.lp_filter_switch.isChecked()
+    assert view.lp_filter_status_label.text() == "in use (slot 2)"
+
+
+def test_observe_view_lp_not_idle_error_toasts(qapp, lp_stub, lp_view, lp_device):
+    """The idle-only gate (R22f) lives in the facade: a NotIdleError from
+    set_lp_filter reverts the switch and toasts the reason."""
+    from seestar_controller.qt.observe_view import LP_BUSY_TOOLTIP
+
+    view, toasts = lp_view
+    assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "not in use (slot 1)")
+    lp_device._error = NotIdleError("the LP filter can only be switched while the scope is idle")
+    view.lp_filter_switch.setChecked(True)
+    assert wait_until(qapp, lambda: bool(toasts))
+    assert "idle" in toasts[-1]
+    assert not view.lp_filter_switch.isChecked()  # reverted (last known: off)
+    assert view.lp_filter_status_label.text() == "not in use (slot 1)"
+    # the busy tooltip is what the gating shows while a night runs
+    lp_stub.set_snapshot(night_active=True)
+    assert not view.lp_filter_switch.isEnabled()
+    assert view.lp_filter_switch.toolTip() == LP_BUSY_TOOLTIP
+
+
+def test_observe_view_lp_switch_gated_when_disconnected(qapp, controller, lp_device):
+    """Scope-gating: while the scope is disconnected the switch is disabled
+    and the status is unknown; reconnecting re-reads the state."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    stub = StubObserveController(
+        controller, project=object(), status=ConnectionStatus.DISCONNECTED, device=None
+    )
+    view = ObserveView(stub, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    try:
+        assert not view.lp_filter_switch.isEnabled()
+        assert view.lp_filter_status_label.text() == "—"
+        assert lp_device.reads == 0  # no read attempted while disconnected
+
+        stub.set_connection(ConnectionStatus.CONNECTED, lp_device)
+        assert view.lp_filter_switch.isEnabled()
+        assert wait_until(qapp, lambda: view.lp_filter_status_label.text() == "not in use (slot 1)")
+        assert lp_device.reads >= 1
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
+def test_observe_view_lp_switch_gated_in_offline_mode(lp_view):
+    """Offline mode gates the LP filter switch like the night controls
+    (disabled + the offline tooltip); ungating re-enables it."""
+    view, _toasts = lp_view
+    assert view.lp_filter_switch.isEnabled()
+    view.set_scope_gated(True)
+    assert not view.lp_filter_switch.isEnabled()
+    assert view.lp_filter_switch.toolTip() == OFFLINE_SCOPE_TOOLTIP
+    view.set_scope_gated(False)
+    assert view.lp_filter_switch.isEnabled()
+
+
+def test_observe_view_lp_switch_gated_while_busy(qapp, lp_stub, lp_view):
+    """R22f in the UI: while a night runs (or a stop is in flight) the LP
+    switch is disabled with the busy tooltip; idle again re-enables it."""
+    from seestar_controller.qt.observe_view import LP_BUSY_TOOLTIP, LP_FILTER_TOOLTIP
+
+    view, _toasts = lp_view
+    assert view.lp_filter_switch.isEnabled()
+    assert view.lp_filter_switch.toolTip() == LP_FILTER_TOOLTIP
+    lp_stub.set_snapshot(night_active=True, executor_state=ExecutorState.STACKING)
+    assert not view.lp_filter_switch.isEnabled()
+    assert view.lp_filter_switch.toolTip() == LP_BUSY_TOOLTIP
+    lp_stub.set_snapshot(night_active=True, stopping=True)
+    assert not view.lp_filter_switch.isEnabled()
+    lp_stub.set_snapshot(night_active=False, stopping=False, executor_state=ExecutorState.IDLE)
+    assert view.lp_filter_switch.isEnabled()
+    assert view.lp_filter_switch.toolTip() == LP_FILTER_TOOLTIP
+
+
+def test_observe_view_lp_marshal_destroyed_widget(qapp, lp_stub):
+    """Regression: an LP worker callback marshalled onto a destroyed widget
+    is swallowed by the try/except RuntimeError guard in _marshal."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(lp_stub, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # -> destroyed
+    pump(qapp)
+    # must not raise even though the C++ widget is gone
+    view._marshal(lambda: view.lp_filter_status_label.setText("boom"))
     pump(qapp)
