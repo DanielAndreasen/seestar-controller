@@ -6,4 +6,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §4.
 
-**Status:** fixed in f2d0cc3 (branch wt/qa-04-connect-refresh; pending merge to master)
+**Status:** fixed in f2d0cc3 (merged to master)
