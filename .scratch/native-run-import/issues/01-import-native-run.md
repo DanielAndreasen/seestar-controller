@@ -4,10 +4,10 @@
 
 **Blocked by:** None (project-store, sub-frames done).
 
-**Status:** ready-for-agent
+**Status:** implemented (branch wt/native-import)
 
-- [ ] Pure importer module (no gi/link): scan, classify, parse FITS headers, session splitting — research: `.scratch/native-import-research/findings.md` §7
-- [ ] Copy files + write session/frame rows into destination project (existing or new)
-- [ ] Projects-view UI: pick source folder, pick run, pick destination (existing/new project)
-- [ ] Tests: synthetic MyWorks fixture (incl. legacy `-sub`), session split, copy, DB rows, JD; no network
-- [ ] Full suite green; ty/ruff clean
+- [x] Pure importer module (no gi/link): scan, classify, parse FITS headers, session splitting — research: `.scratch/native-import-research/findings.md` §7
+- [x] Copy files + write session/frame rows into destination project (existing or new)
+- [x] Projects-view UI: pick source folder, pick run, pick destination (existing/new project)
+- [x] Tests: synthetic MyWorks fixture (incl. legacy `-sub`), session split, copy, DB rows, JD; no network
+- [x] Full suite green; ty/ruff clean

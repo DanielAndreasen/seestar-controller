@@ -28,6 +28,22 @@ the view also constructs standalone):
   current; a missing project root is created on demand) + an inline status
   label for errors (duplicate / invalid name / unwritable root — the root
   errors carry a hint pointing to Settings);
+- an **Import from native scope storage** area (native-run-import ticket 01):
+  a source-folder entry (+ Browse + Scan) pointing at the scope's native
+  ``MyWorks/`` volume (USB mount, SMB copy, HTTP-downloaded folder, or a
+  single copied target folder), a run chooser listing the scanned target
+  folders, a destination chooser (the current project, another existing
+  project, or a new project whose name is prefilled from the run), and an
+  **Import run** button. Scanning and importing run on worker threads
+  (the pure :mod:`seestar_controller.native_import` importer); their
+  results are marshalled back through the injected ``invoke_on_main``
+  (zero-timer WITH the ``QApplication`` as context) with the
+  ``try/except RuntimeError`` guard at every call site. The import itself
+  runs against a FRESH store handle opened on the worker thread
+  (``open_project(path, fresh=True)`` — the controller's handle is
+  main-thread-bound), copying the run's FITS files into
+  ``subs/<session>/`` / ``stacks/<session>/`` and writing one session per
+  timestamp-gap-split night; the source is never modified;
 - a **stored-data browser**: one row per session of the current project —
   id, open/closed status, per-kind frame counts, and **Stitch mosaic** /
   **Stack subs** / **Session report** buttons — followed by one row per
@@ -74,6 +90,8 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -87,10 +105,15 @@ from PySide6.QtWidgets import (
 
 from seestar_controller.enhance import EnhanceError, ViewerController
 from seestar_controller.mosaic import mosaic_path, stitch_session
+from seestar_controller.native_import import (
+    NativeRun,
+    import_run,
+    scan_runs,
+)
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.report import generate_report, report_path
 from seestar_controller.stacking import stack_session_subs
-from seestar_controller.store import KINDS, list_frames, list_sessions
+from seestar_controller.store import KINDS, list_frames, list_sessions, open_project
 from seestar_controller.store.errors import ProjectError
 from seestar_controller.ui.project_controller import ProjectController, ProjectEvent
 from seestar_controller.ui.state import AppState
@@ -157,6 +180,16 @@ class ProjectsView(QWidget):
         self._row_badges: list[QLabel] = []
         #: per-session browser records, rebuilt with the sessions list
         self._session_records: list[dict[str, Any]] = []
+        #: the scanned native runs (native-run-import ticket 01), rebuilt
+        #: by a scan; combo index <-> position in this list
+        self._runs: list[NativeRun] = []
+        #: destination combo entries: (label, kind, payload) with kind in
+        #: ("current", "project", "new"); rebuilt with the project list
+        self._dest_entries: list[tuple[str, str, Any]] = []
+        #: the scan/import worker threads (daemon; one at a time)
+        self._import_worker: threading.Thread | None = None
+        #: True while a scan or import runs (buttons disabled)
+        self._import_busy = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -198,6 +231,84 @@ class ProjectsView(QWidget):
         self._status_label.setWordWrap(True)
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._status_label)
+
+        # import from native scope storage (MyWorks/) — native-run-import 01
+        self._import_label = QLabel("Import from native scope storage (MyWorks)")
+        self._import_label.setWordWrap(True)
+        self._import_label.setStyleSheet("font-weight: bold;")
+        layout.addWidget(self._import_label)
+        source_layout = QHBoxLayout()
+        source_layout.addWidget(QLabel("Source folder:"))
+        self._import_source_entry = QLineEdit()
+        self._import_source_entry.setObjectName("importSourceEntry")
+        self._import_source_entry.setPlaceholderText(
+            "Scope volume root, MyWorks folder, or a copied target folder"
+        )
+        self._import_source_entry.setToolTip(
+            "The scope's native storage: a USB-mounted volume (root containing "
+            "MyWorks/), the MyWorks folder itself (SMB 'EMMC Images' copy or an "
+            "HTTP-downloaded folder), or a single target folder copied to disk"
+        )
+        source_layout.addWidget(self._import_source_entry, stretch=1)
+        self._import_browse_button = QPushButton("Browse…")
+        self._import_browse_button.setObjectName("importBrowseButton")
+        self._import_browse_button.setToolTip(
+            "Pick the native scope storage folder on disk"
+        )
+        self._import_browse_button.clicked.connect(self._on_import_browse_clicked)
+        source_layout.addWidget(self._import_browse_button)
+        self._import_scan_button = QPushButton("Scan")
+        self._import_scan_button.setObjectName("importScanButton")
+        self._import_scan_button.setToolTip(
+            "Scan the source folder for target runs (MyWorks/<Target>/ + "
+            "<Target>_sub/ or legacy <Target>-sub/) — runs on a worker thread"
+        )
+        self._import_scan_button.clicked.connect(self._on_import_scan_clicked)
+        source_layout.addWidget(self._import_scan_button)
+        layout.addLayout(source_layout)
+        run_layout = QHBoxLayout()
+        run_layout.addWidget(QLabel("Run:"))
+        self._import_run_combo = QComboBox()
+        self._import_run_combo.setObjectName("importRunCombo")
+        self._import_run_combo.setToolTip(
+            "The scanned target runs of the source folder (one run at a time)"
+        )
+        self._import_run_combo.currentIndexChanged.connect(self._on_import_run_changed)
+        run_layout.addWidget(self._import_run_combo, stretch=1)
+        layout.addLayout(run_layout)
+        dest_layout = QHBoxLayout()
+        dest_layout.addWidget(QLabel("Destination:"))
+        self._import_dest_combo = QComboBox()
+        self._import_dest_combo.setObjectName("importDestCombo")
+        self._import_dest_combo.setToolTip(
+            "Where the run is imported: the current project, another existing "
+            "project, or a new project"
+        )
+        dest_layout.addWidget(self._import_dest_combo, stretch=1)
+        self._import_new_name_entry = QLineEdit()
+        self._import_new_name_entry.setObjectName("importNewNameEntry")
+        self._import_new_name_entry.setPlaceholderText("New project name")
+        self._import_new_name_entry.setToolTip(
+            "The name of the new project (prefilled from the selected run)"
+        )
+        dest_layout.addWidget(self._import_new_name_entry, stretch=1)
+        layout.addLayout(dest_layout)
+        import_layout = QHBoxLayout()
+        self._import_button = QPushButton("Import run")
+        self._import_button.setObjectName("importButton")
+        self._import_button.setToolTip(
+            "Copy the selected run into the destination project: one session "
+            "per night (timestamp gaps), FITS files copied into "
+            "subs/<session>/ and stacks/<session>/ — the source is not "
+            "modified; runs on a worker thread"
+        )
+        self._import_button.clicked.connect(self._on_import_clicked)
+        import_layout.addWidget(self._import_button)
+        self._import_status_label = QLabel("")
+        self._import_status_label.setObjectName("importStatusLabel")
+        self._import_status_label.setWordWrap(True)
+        import_layout.addWidget(self._import_status_label, stretch=1)
+        layout.addLayout(import_layout)
 
         # the stored-data browser of the current project
         self._data_label = QLabel("")
@@ -379,6 +490,90 @@ class ProjectsView(QWidget):
         """Click the Session report button of the session at ``index``."""
         self.report_button(index).click()
 
+    # -- native-run import helpers (also used by the widget tests) ----------------------
+
+    @property
+    def import_label(self) -> QLabel:
+        """The "Import from native scope storage" section label."""
+        return self._import_label
+
+    @property
+    def import_source_entry(self) -> QLineEdit:
+        """The source-folder entry (volume root / MyWorks / copied folder)."""
+        return self._import_source_entry
+
+    @property
+    def import_browse_button(self) -> QPushButton:
+        """The Browse… button (folder picker)."""
+        return self._import_browse_button
+
+    @property
+    def import_scan_button(self) -> QPushButton:
+        """The Scan button."""
+        return self._import_scan_button
+
+    @property
+    def import_run_combo(self) -> QComboBox:
+        """The scanned-run chooser."""
+        return self._import_run_combo
+
+    @property
+    def import_dest_combo(self) -> QComboBox:
+        """The destination chooser (current / existing / new project)."""
+        return self._import_dest_combo
+
+    @property
+    def import_new_name_entry(self) -> QLineEdit:
+        """The new-project name entry (destination = New project…)."""
+        return self._import_new_name_entry
+
+    @property
+    def import_button(self) -> QPushButton:
+        """The Import run button."""
+        return self._import_button
+
+    @property
+    def import_status_label(self) -> QLabel:
+        """The import status label (errors in red, success in green)."""
+        return self._import_status_label
+
+    @property
+    def import_busy(self) -> bool:
+        """Whether a scan/import worker is currently running."""
+        return self._import_busy
+
+    def import_run_count(self) -> int:
+        """The number of scanned runs in the run chooser."""
+        return self._import_run_combo.count()
+
+    def import_run_label(self, index: int) -> str:
+        """The label of the run at ``index`` in the run chooser."""
+        return self._import_run_combo.itemText(index)
+
+    def select_import_run(self, index: int) -> None:
+        """Select the run at ``index`` in the run chooser."""
+        self._import_run_combo.setCurrentIndex(index)
+
+    def import_dest_count(self) -> int:
+        """The number of destination entries."""
+        return self._import_dest_combo.count()
+
+    def import_dest_label(self, index: int) -> str:
+        """The label of the destination entry at ``index``."""
+        return self._import_dest_combo.itemText(index)
+
+    def select_import_dest(self, index: int) -> None:
+        """Select the destination entry at ``index``."""
+        self._import_dest_combo.setCurrentIndex(index)
+
+    def click_import_scan(self) -> None:
+        """Click the Scan button."""
+        self._import_scan_button.click()
+
+    def click_import(self) -> None:
+        """Click the Import run button."""
+        self._import_button.click()
+
     # -- rendering ------------------------------------------------------------------
 
     def _on_destroyed(self) -> None:
@@ -447,6 +642,7 @@ class ProjectsView(QWidget):
             )
             self._current_label.setStyleSheet("color: #9a9996;")
         self._render_root_label()
+        self._rebuild_dest_combo()
         self._rebuild_data()
 
     def _rebuild_data(self) -> None:
@@ -689,6 +885,225 @@ class ProjectsView(QWidget):
             self._set_status(str(exc), error=True)
             return
         self._set_status(f"deleted {deleted}", error=False)
+
+    # -- native-run import (native-run-import ticket 01) --------------------------------
+
+    def _set_import_status(self, text: str, *, error: bool) -> None:
+        """Set the import status label (errors in red, success in green)."""
+        self._import_status_label.setText(text)
+        if error:
+            self._import_status_label.setStyleSheet("color: #c01c28;")
+        elif text:
+            self._import_status_label.setStyleSheet("color: #26a269;")
+        else:
+            self._import_status_label.setStyleSheet("color: #9a9996;")
+
+    def _set_import_busy(self, busy: bool) -> None:
+        """Disable the import controls while a scan/import worker runs."""
+        self._import_busy = busy
+        for widget in (
+            self._import_source_entry,
+            self._import_browse_button,
+            self._import_scan_button,
+            self._import_run_combo,
+            self._import_dest_combo,
+            self._import_new_name_entry,
+            self._import_button,
+        ):
+            widget.setEnabled(not busy)
+
+    def _rebuild_dest_combo(self) -> None:
+        """Rebuild the destination chooser from the controller: the current
+        project first (when one is open), then the other existing projects,
+        then ``New project…``. ``self._dest_entries`` mirrors the combo
+        items as ``(label, kind, payload)``."""
+        self._dest_entries = []
+        current = self._project_controller.current
+        if current is not None:
+            self._dest_entries.append(
+                (f"Current project — {current.name}", "current", current.path)
+            )
+        for summary in self._project_controller.projects:
+            if current is not None and Path(summary.path) == Path(current.path):
+                continue
+            self._dest_entries.append(
+                (f"{summary.name} ({summary.path.name})", "project", summary.path)
+            )
+        self._dest_entries.append(("New project…", "new", None))
+        previous = self._import_dest_combo.currentIndex()
+        self._import_dest_combo.blockSignals(True)
+        self._import_dest_combo.clear()
+        for label, _kind, _payload in self._dest_entries:
+            self._import_dest_combo.addItem(label)
+        self._import_dest_combo.blockSignals(False)
+        if 0 <= previous < len(self._dest_entries):
+            self._import_dest_combo.setCurrentIndex(previous)
+        else:
+            self._import_dest_combo.setCurrentIndex(0)
+
+    def _on_import_browse_clicked(self) -> None:
+        """Browse…: a folder picker for the native scope storage (volume
+        root, MyWorks folder, or a copied folder); the chosen path goes into
+        the source entry."""
+        current = self._import_source_entry.text().strip()
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Select the native scope storage (volume root or MyWorks folder)",
+            current,
+        )
+        if path:
+            self._import_source_entry.setText(path)
+
+    def _on_import_run_changed(self, index: int) -> None:
+        """Run chooser changed: prefill the new-project name with the run's
+        target when the destination is ``New project…``."""
+        if not (0 <= index < len(self._runs)):
+            return
+        dest_index = self._import_dest_combo.currentIndex()
+        if 0 <= dest_index < len(self._dest_entries) and self._dest_entries[dest_index][1] == "new":
+            self._import_new_name_entry.setText(self._runs[index].target)
+
+    def _on_import_scan_clicked(self) -> None:
+        """Scan button: scan the source folder for native runs on a worker
+        thread (the pure :func:`~seestar_controller.native_import.scan_runs`
+        — pure filesystem walk, no toolkit, no network); the result is
+        marshalled back through ``invoke_on_main`` (guarded). One worker at
+        a time — a second click while busy is ignored."""
+        if self._import_busy:
+            return
+        source = self._import_source_entry.text().strip()
+        if not source:
+            self._set_import_status("pick a source folder first", error=True)
+            return
+        self._set_import_busy(True)
+        self._set_import_status(f"scanning {source}…", error=False)
+        self._import_run_combo.clear()
+        self._runs = []
+
+        def work() -> None:
+            try:
+                runs = scan_runs(source)
+            except Exception as exc:  # noqa: BLE001 - surfaced on the status line
+                outcome: tuple[bool, Exception | None, list[NativeRun]] = (False, exc, [])
+            else:
+                outcome = (True, None, runs)
+            self._marshal(lambda: self._on_import_scan_done(outcome))
+
+        self._import_worker = threading.Thread(
+            target=work, name="seestar-qt-native-scan", daemon=True
+        )
+        self._import_worker.start()
+
+    def _on_import_scan_done(
+        self, outcome: tuple[bool, Exception | None, list[NativeRun]]
+    ) -> None:
+        """The scan worker finished (on the main thread via ``invoke_on_main``):
+        fill the run chooser, or show the error inline."""
+        ok, exc, runs = outcome
+        self._set_import_busy(False)
+        if not ok:
+            assert exc is not None
+            self._set_import_status(f"scan failed: {exc}", error=True)
+            return
+        self._runs = runs
+        self._import_run_combo.clear()
+        for run in runs:
+            subs = len(run.subs)
+            stacks = len(run.stacks)
+            first = run.first_timestamp
+            span = first.strftime("%Y-%m-%d %H:%M") if first is not None else "?"
+            self._import_run_combo.addItem(
+                f"{run.target} — {subs} subs, {stacks} stacks · from {span}"
+            )
+        if not runs:
+            self._set_import_status(
+                f"no runs found — no MyWorks target folders with FITS files in "
+                f"{self._import_source_entry.text().strip()}",
+                error=True,
+            )
+        else:
+            self._set_import_status(f"found {len(runs)} run(s) — pick one", error=False)
+            self._on_import_run_changed(self._import_run_combo.currentIndex())
+
+    def _on_import_clicked(self) -> None:
+        """Import run button: resolve the selected run + destination, create
+        a new project on the main thread when the destination is ``New
+        project…`` (through the controller, so it becomes current and is
+        persisted), then import on a worker thread against a FRESH store
+        handle (``open_project(path, fresh=True)`` — the controller's handle
+        is main-thread-bound; WAL makes the fresh handle a safe concurrent
+        writer). The result is marshalled back through ``invoke_on_main``
+        (guarded). One worker at a time."""
+        if self._import_busy:
+            return
+        run_index = self._import_run_combo.currentIndex()
+        if not (0 <= run_index < len(self._runs)):
+            self._set_import_status("scan a source and pick a run first", error=True)
+            return
+        run = self._runs[run_index]
+        dest_index = self._import_dest_combo.currentIndex()
+        if not (0 <= dest_index < len(self._dest_entries)):
+            self._set_import_status("pick a destination project", error=True)
+            return
+        _label, kind, payload = self._dest_entries[dest_index]
+        if kind == "new":
+            name = self._import_new_name_entry.text().strip() or run.target
+            try:
+                project = self._project_controller.create_project(name)
+            except (ProjectError, ValueError, OSError) as exc:
+                self._render_root_label()
+                self._set_import_status(str(exc), error=True)
+                return
+            dest_path = project.path
+        else:
+            dest_path = Path(payload)
+        self._set_import_busy(True)
+        self._set_import_status(f"importing {run.target}…", error=False)
+
+        def work() -> None:
+            try:
+                # fresh handle on THIS worker thread (sqlite thread-affinity);
+                # the import copies the FITS files + writes the rows through it
+                with open_project(dest_path, fresh=True) as worker_project:
+                    result = import_run(worker_project, run)
+            except Exception as exc:  # noqa: BLE001 - surfaced on the status line
+                outcome: tuple[bool, Exception | None, Any] = (False, exc, None)
+            else:
+                outcome = (True, None, result)
+            self._marshal(lambda: self._on_import_done(outcome, run))
+
+        self._import_worker = threading.Thread(
+            target=work, name="seestar-qt-native-import", daemon=True
+        )
+        self._import_worker.start()
+
+    def _on_import_done(self, outcome: tuple[bool, Exception | None, Any], run: NativeRun) -> None:
+        """The import worker finished (on the main thread via
+        ``invoke_on_main``): report the outcome in the import status label
+        and refresh the project list / stored-data browser (the controller
+        event re-renders this view)."""
+        ok, exc, result = outcome
+        self._set_import_busy(False)
+        if not ok:
+            assert exc is not None
+            self._set_import_status(f"import of {run.target} failed: {exc}", error=True)
+            return
+        sessions = result.sessions
+        summary = ", ".join(
+            f"{s.n_subs} subs/{s.n_stacks} stacks ({s.session_id})" for s in sessions
+        )
+        message = (
+            f"imported {run.target}: {len(sessions)} session(s), {result.n_files} "
+            f"frame(s) → {result.project_slug}"
+        )
+        if summary:
+            message += f" — {summary}"
+        if result.failures:
+            message += f" · {len(result.failures)} file(s) failed"
+        self._set_import_status(message, error=False)
+        # re-render: a new project appears in the list, the current project's
+        # stored-data browser shows the imported sessions/frames
+        self._project_controller.refresh()
 
     # -- stored-data actions ---------------------------------------------------------
 

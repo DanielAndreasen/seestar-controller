@@ -1,6 +1,6 @@
 # Spec: native-run-import
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented (ticket 01, branch wt/native-import)
 
 ## Problem Statement
 
