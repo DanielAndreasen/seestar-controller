@@ -1,6 +1,6 @@
 # Spec: scope-telemetry
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in 2b88786 (merged to master)
 
 ## Problem Statement
 
