@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 from astropy.wcs import WCS
 
 from seestar_controller import astrometry
@@ -185,7 +186,14 @@ def fake_query(stars: list[GaiaStar]) -> FakeQuery:
 
 def blind_header() -> dict:
     """A header WITHOUT a WCS but with RA/DEC hint cards (like a raw sub)."""
-    return {"RA": CRVAL[0], "DEC": CRVAL[1], "DATE-OBS": "2026-11-20T22:00:00.000"}
+    return {
+        "RA": CRVAL[0],
+        "DEC": CRVAL[1],
+        "DATE-OBS": "2026-11-20T22:00:00.000",
+        # MJD-OBS matching DATE-OBS (wcslib datfix derives it otherwise, with
+        # a FITSFixedWarning on every WCS build) — test-hygiene ticket 01
+        "MJD-OBS": Time("2026-11-20T22:00:00.000", scale="utc").mjd,
+    }
 
 
 def fits_bytes(data: np.ndarray, header: dict | None = None) -> bytes:

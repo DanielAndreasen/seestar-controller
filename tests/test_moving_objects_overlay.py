@@ -123,7 +123,7 @@ def test_render_frame_overlay_rgb_image_with_annotations():
     assert isinstance(image, Image.Image)
     assert image.mode == "RGB"
     assert image.size == (64, 64)
-    pixels = set(image.getdata())  # ty: ignore[invalid-argument-type]
+    pixels = set(image.get_flattened_data())
     assert MOVER_COLOR[:3] in pixels  # the mover polyline/label
     assert TRACK_COLOR[:3] in pixels  # the static track polyline
     assert CURRENT_COLOR[:3] in pixels  # the current-frame ring
@@ -135,7 +135,7 @@ def test_render_frame_overlay_downscales_big_frames():
     image = render_frame_overlay(big, tracks, movers, max_size=256)
     assert image.size == (256, 256)
     # annotations are still drawn after the downscale
-    assert MOVER_COLOR[:3] in set(image.getdata())  # ty: ignore[invalid-argument-type]
+    assert MOVER_COLOR[:3] in set(image.get_flattened_data())
 
 
 def test_render_frame_overlay_label_mentions_mpc_designation():
@@ -151,7 +151,7 @@ def test_render_frame_overlay_label_mentions_mpc_designation():
     movers = tuple(replace(m, mpc_match=match) for m in movers)
     image = render_frame_overlay(image_data, tracks, movers)
     # the label is drawn in the mover color near the track start
-    assert MOVER_COLOR[:3] in set(image.getdata())  # ty: ignore[invalid-argument-type]
+    assert MOVER_COLOR[:3] in set(image.get_flattened_data())
 
 
 def test_render_frame_overlay_validates_arguments():

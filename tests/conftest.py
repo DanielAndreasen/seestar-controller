@@ -63,6 +63,26 @@ def _restore_io_shims():
     sqlite3.connect = _real_connect
 
 
+@pytest.fixture(autouse=True)
+def _close_leaked_project_handles():
+    """Close any :class:`Project` handles a test left open at teardown.
+
+    Test hygiene (test-hygiene ticket 01): a Project whose sqlite connection
+    is only dropped (never ``close()``-ed) surfaces as a ``ResourceWarning:
+    unclosed database`` when the GC later collects it (visible with
+    ``-W default``). Closing the still-open handles here keeps that noise out
+    without touching what the test itself does.
+    """
+    yield
+    from seestar_controller.store.project import _OPEN_PROJECTS
+
+    for project in list(_OPEN_PROJECTS):
+        try:
+            project.close()
+        except Exception:  # noqa: BLE001,S110 — teardown must never fail the test
+            pass
+
+
 @pytest.fixture(scope="session")
 def keypair():
     """A generated RSA test keypair: (private_pem, public_pem).

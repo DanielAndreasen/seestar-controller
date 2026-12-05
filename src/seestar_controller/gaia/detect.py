@@ -41,6 +41,7 @@ sigma-clipped median before detection, so DAOStarFinder never sees a NaN.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -370,6 +371,7 @@ def detect_sources(
             that yields non-finite sky positions.
     """
     from photutils.detection import DAOStarFinder
+    from photutils.utils.exceptions import NoDetectionsWarning
 
     data = _as_image(stack_data)
     checked_threshold = _validate_threshold(threshold)
@@ -382,7 +384,11 @@ def detect_sources(
     median, std = _background_stats(data)
     clean = np.where(np.isfinite(data), data, median)
     finder = DAOStarFinder(threshold=median + checked_threshold * std, fwhm=checked_fwhm)
-    table = finder(clean)
+    with warnings.catch_warnings():
+        # "no sources found" is a normal, handled outcome here (an image with
+        # nothing above the threshold returns []), not a warning condition
+        warnings.simplefilter("ignore", NoDetectionsWarning)
+        table = finder(clean)
     if table is None or len(table) == 0:
         return []
     sources: list[DetectedSource] = []

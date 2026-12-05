@@ -103,8 +103,12 @@ def render_drift_png(
     ax_ra.set_ylabel("RA offset (\u2033)")
     ax_dec.set_ylabel("Dec offset (\u2033)")
     ax_dec.set_xlabel("hours since first solved frame")
-    ax_ra.legend(loc="upper right", fontsize="small")
-    ax_dec.legend(loc="upper right", fontsize="small")
+    if points:
+        # only draw a legend when there is something labeled to show — an
+        # empty series renders the "no solved frames" text instead, and
+        # matplotlib would warn "No artists with labels found" on legend()
+        ax_ra.legend(loc="upper right", fontsize="small")
+        ax_dec.legend(loc="upper right", fontsize="small")
     ax_ra.set_title(
         f"Drift — session {series.session_id} · "
         f"{series.n_solved}/{series.n_frames} solved"

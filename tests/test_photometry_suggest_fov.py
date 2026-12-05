@@ -32,6 +32,7 @@ tested in tests/test_qt_photometry_widgets.py (skips without PySide6; GTK widget
 
 import numpy as np
 import pytest
+from astropy.time import Time
 
 from seestar_controller.catalog.coords import J2000Coord, angular_distance
 from seestar_controller.catalog.standards import StandardStar
@@ -88,6 +89,7 @@ def no_wcs_header() -> dict:
         "RA": 359.47083,
         "DEC": 56.726111,
         "DATE-OBS": "2026-11-20T21:33:33.024310",
+        "MJD-OBS": Time("2026-11-20T21:33:33.024310", scale="utc").mjd,
         "OBJECT": "M 31",
     }
 

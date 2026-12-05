@@ -24,6 +24,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 
 from seestar_controller.moving_objects import (
     DEFAULT_MAX_MOTION_PX,
@@ -211,6 +212,13 @@ def date_obs(i: int) -> str:
     return dt.isoformat(timespec="milliseconds").replace("+00:00", "")
 
 
+def mjd_obs(i: int) -> float:
+    """The MJD-OBS matching :func:`date_obs` (what wcslib's datfix derives from
+    DATE-OBS when MJD-OBS is absent); carrying both keeps ``WCS(header)`` free
+    of the astropy ``FITSFixedWarning`` datfix note."""
+    return Time(date_obs(i), scale="utc").mjd
+
+
 def make_sub_fits(i: int, *, wcs: bool = False, seed: int = 0) -> bytes:
     """One synthetic 64x64 sub: gaussian background + 3 static stars + one
     linear mover at ``x = MOVER_X0 + MOVER_SPEED_PX * i``, ``y = MOVER_Y``."""
@@ -229,6 +237,7 @@ def make_sub_fits(i: int, *, wcs: bool = False, seed: int = 0) -> bytes:
 
     hdu = pyfits.PrimaryHDU(data=data)
     hdu.header["DATE-OBS"] = date_obs(i)
+    hdu.header["MJD-OBS"] = mjd_obs(i)
     hdu.header["EXPTIME"] = CADENCE_S
     hdu.header["GAIN"] = 100
     hdu.header["OBJECT"] = "M 42"

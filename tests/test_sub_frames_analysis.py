@@ -53,6 +53,7 @@ from datetime import UTC, datetime
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 from test_astrometry_solve import (
     CRVAL,
     RESIDUAL_TOL_ARCSEC,
@@ -121,12 +122,21 @@ def session(project):
     return start_session(project, started_at=T0)
 
 
+def mjd_of(date_obs: str) -> float:
+    """The MJD-OBS matching a naive-UTC ISO ``DATE-OBS`` (what wcslib's
+    datfix derives from DATE-OBS when MJD-OBS is absent); carrying both cards
+    keeps ``WCS(header)`` free of the astropy ``FITSFixedWarning`` datfix
+    note."""
+    return Time(date_obs.replace("+00:00", ""), scale="utc").mjd
+
+
 def sub_fits_bytes(data: np.ndarray, header: dict | None, date_obs: str) -> bytes:
     """Serialize a sub as FITS bytes with DATE-OBS (drives jd/utc)."""
     hdu = pyfits.PrimaryHDU(data=np.asarray(data, dtype=np.float32))
     for key, value in (header or {}).items():
         hdu.header[key] = value
     hdu.header["DATE-OBS"] = date_obs
+    hdu.header["MJD-OBS"] = mjd_of(date_obs)
     hdu.header["EXPTIME"] = 10.0
     hdu.header["OBJECT"] = "NGC7789"
     buf = io.BytesIO()

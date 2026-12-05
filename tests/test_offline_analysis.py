@@ -23,6 +23,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from astropy.time import Time
 from test_gaia_detect import make_stack, stack_fits_bytes, star_sky, wcs_header
 from test_gaia_query import gaia_payload
 from test_variable_scan import (
@@ -235,6 +236,9 @@ def stored_project(offline_app):
         )
     header = wcs_header(size=SIZE)
     header["DATE-OBS"] = date_obs_str(50)
+    # MJD-OBS matching DATE-OBS (wcslib datfix derives it otherwise, with a
+    # FITSFixedWarning on every WCS build) — see test-hygiene ticket 01
+    header["MJD-OBS"] = Time(date_obs_str(50).replace("+00:00", ""), scale="utc").mjd
     stars = [(y, x, F0) for (x, y) in ALL_XYS]
     stack = store_frame(
         project,

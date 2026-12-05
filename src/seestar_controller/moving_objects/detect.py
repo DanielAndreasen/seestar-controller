@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import io
 import math
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -254,6 +255,7 @@ def _detect_in_fits_bytes(
     import numpy as np
     from astropy.io import fits as pyfits
     from photutils.detection import DAOStarFinder
+    from photutils.utils.exceptions import NoDetectionsWarning
 
     try:
         with pyfits.open(io.BytesIO(fits_bytes), memmap=False) as hdul:
@@ -276,7 +278,11 @@ def _detect_in_fits_bytes(
     median, std = _background_stats(image)
     clean = np.where(np.isfinite(image), image, median)
     finder = DAOStarFinder(threshold=median + threshold * std, fwhm=fwhm)
-    table = finder(clean)
+    with warnings.catch_warnings():
+        # "no sources found" is a normal, handled outcome here (a blank sub
+        # yields no detections), not a warning condition
+        warnings.simplefilter("ignore", NoDetectionsWarning)
+        table = finder(clean)
     detections: list[Detection] = []
     if table is not None and len(table) > 0:
         for row in table:

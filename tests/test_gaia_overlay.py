@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 from PIL import Image
 from test_gaia_detect import STARS, make_stack, wcs_header
 from test_gaia_pipeline import gaia_rows_for_stars
@@ -63,6 +64,7 @@ def _fits_bytes(data: np.ndarray, header: pyfits.Header, date_obs: str = "2026-1
     """Serialize a synthetic stack as a real FITS file with DATE-OBS."""
     hdu = pyfits.PrimaryHDU(data=np.asarray(data, dtype=np.float32), header=header)
     hdu.header["DATE-OBS"] = date_obs
+    hdu.header["MJD-OBS"] = Time(date_obs.replace("+00:00", ""), scale="utc").mjd
     buf = io.BytesIO()
     pyfits.HDUList([hdu]).writeto(buf)
     return buf.getvalue()

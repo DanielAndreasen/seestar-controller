@@ -39,6 +39,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 
 from seestar_controller import photometry
 from seestar_controller.catalog.coords import J2000Coord
@@ -72,7 +73,9 @@ PHOTOMETRY_PACKAGE_DIR = Path(photometry.__file__).resolve().parent
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
 #: A small REAL Seestar S50 sub (96x96 crop of a ngc7789 sub, original header
-#: kept): NAXIS=2, NO CTYPE cards — no celestial WCS.
+#: kept, plus one added MJD-OBS card matching DATE-OBS so WCS probes on the raw
+#: sub don't emit astropy's datfix FITSFixedWarning — real raw subs carry no
+#: MJD-OBS): NAXIS=2, NO CTYPE cards — no celestial WCS.
 REAL_SEESTAR_SUB = FIXTURES_DIR / "seestar_sub_no_wcs.fits"
 
 #: The pure photometry modules — no ``gi`` import allowed (subprocess-enforced).
@@ -151,6 +154,7 @@ def fits_bytes(data: np.ndarray, *, wcs: dict | None = None, date_obs: str = DAT
     """A small valid FITS file with the given data + WCS header cards."""
     hdu = pyfits.PrimaryHDU(data=data)
     hdu.header["DATE-OBS"] = date_obs
+    hdu.header["MJD-OBS"] = Time(date_obs.replace("+00:00", ""), scale="utc").mjd
     hdu.header["EXPTIME"] = 10.0
     hdu.header["GAIN"] = 50
     hdu.header["OBJECT"] = "M 42"
@@ -189,6 +193,7 @@ def seestar_sub_header() -> dict:
         "RA": 359.47083,
         "DEC": 56.726111,
         "DATE-OBS": "2026-11-20T21:33:33.024310",
+        "MJD-OBS": Time("2026-11-20T21:33:33.024310", scale="utc").mjd,
         "FILTER": "IRCUT",
         "INSTRUME": "Seestar S50",
         "OBJECT": "M 31",

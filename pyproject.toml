@@ -45,15 +45,37 @@ packages = ["src/seestar_controller"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# NOTE on skips: in a plain `uv sync` venv (no `gui` extra) the 18 PySide6
+# widget suites under tests/test_qt_*_widgets.py skip via
+# pytest.importorskip("PySide6") at module level — that is the documented,
+# expected behavior (see AGENTS.md "Running tests"); with `uv sync --extra
+# gui` they run and nothing skips. test-hygiene ticket 01 targets the
+# remaining skip (reproject) which is now a dev dependency, so it runs in
+# both modes.
 addopts = "-ra"
 markers = [
     "slow: genuinely slow integration-style tests (>= ~2s serial); deselect in a fast loop with -m \"not slow\" — the full suite always runs them",
+]
+filterwarnings = [
+    # astropy's wcslib "celfix" reports 'Unmatched celestial axes' when WCS() is
+    # built from a header whose celestial axes are deliberately unpaired — e.g.
+    # tests/test_photometry_picking.py::test_rgb_stack_variants_wcs_build probes
+    # has_celestial_wcs({"CTYPE1": "RA---TAN", "CTYPE2": "X"}), which must be
+    # REJECTED. The probe's verdict is validated by the caller itself (celestial
+    # subset, naxis==2, non-blank CTYPE), so this fix note on the rejected edge
+    # input is expected library behavior, not a defect. Scoped to this exact
+    # message raised from astropy's wcs module only (test-hygiene ticket 01).
+    "ignore:'celfix' made the change 'Unmatched celestial axes':astropy.wcs.wcs.FITSFixedWarning:astropy\\.wcs\\.wcs",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
     "pytest-xdist>=3.8.0",
+    # Optional mosaic reprojection path (tests/test_mosaic_stitch.py
+    # test_stitch_tiles_reproject_path): in the dev group so the test RUNS
+    # instead of importorskip-ing away (test-hygiene ticket 01).
+    "reproject>=0.14",
 ]
 
 [tool.ty]

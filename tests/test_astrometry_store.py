@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 from astropy.wcs import WCS
 
 from seestar_controller import store
@@ -147,6 +148,7 @@ def fits_bytes(data: np.ndarray, date_obs: str, header: dict | None = None) -> b
     """A valid FITS file with ``data``, a DATE-OBS card and extra ``header``."""
     hdu = pyfits.PrimaryHDU(data=np.asarray(data, dtype=np.float32))
     hdu.header["DATE-OBS"] = date_obs
+    hdu.header["MJD-OBS"] = Time(date_obs.replace("+00:00", ""), scale="utc").mjd
     hdu.header["RA"] = CRVAL[0]
     hdu.header["DEC"] = CRVAL[1]
     for key, value in (header or {}).items():

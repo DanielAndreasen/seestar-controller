@@ -70,6 +70,7 @@ from __future__ import annotations
 import io
 import math
 import statistics
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -359,13 +360,24 @@ def score_frame(
     fwhm_value: float | None = None
     if bg_std > 0.0:
         from photutils.detection import DAOStarFinder
+        from photutils.utils.exceptions import NoDetectionsWarning
 
         finite = np.isfinite(plane)
         mask = None if bool(finite.all()) else ~finite
+        # DAOStarFinder's subpixel-centroid pass runs on the raw data, so a
+        # NaN anywhere (even masked) would emit "invalid value encountered"
+        # RuntimeWarnings — replace non-finite pixels with the background
+        # median first (same as gaia.detect / moving_objects.detect), and
+        # keep the mask so those pixels are still excluded from detection
+        clean = np.where(finite, plane, bg_median)
         finder = DAOStarFinder(
             threshold=thr_sigma * bg_std, fwhm=fwhm_guess, exclude_border=True
         )
-        sources = finder(plane, mask=mask)
+        with warnings.catch_warnings():
+            # "no sources found" is a normal, handled outcome here (blank
+            # frame -> star_count=0), not a warning condition
+            warnings.simplefilter("ignore", NoDetectionsWarning)
+            sources = finder(clean, mask=mask)
         if sources is not None and len(sources) > 0:
             star_count = len(sources)
             # the brightest MAX_FWHM_STARS detections feed the FWHM estimate
@@ -373,7 +385,7 @@ def score_frame(
             estimates: list[float] = []
             for row_index in order[:MAX_FWHM_STARS]:
                 est = _estimate_star_fwhm(
-                    plane,
+                    clean,
                     bg_median,
                     float(sources["x_centroid"][row_index]),
                     float(sources["y_centroid"][row_index]),

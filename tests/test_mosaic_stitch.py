@@ -29,6 +29,7 @@ in the Enhance view (``list_project_mosaics`` + ``ViewerController.open_path``,
 the open-file path for a file-based product).
 """
 
+import importlib.util
 import io
 import math
 import re
@@ -40,6 +41,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 from astropy.wcs import WCS
 
 from seestar_controller import mosaic
@@ -150,20 +152,20 @@ def make_canvas(size: int = CANVAS, stars=STARS) -> np.ndarray:
 
 
 def tile_header(x0: int, y0: int, size: int = TILE, proj: str = "CAR") -> dict:
-    """The WCS header of the tile cutout at canvas offset ``(x0, y0)``:
-    CRVAL = the canvas sky position of the cutout's center pixel."""
-    cw = canvas_wcs(proj=proj)
-    ra, dec = radec(cw, x0 + (size - 1) / 2.0, y0 + (size - 1) / 2.0)
-    return {
-        "CTYPE1": f"RA---{proj}",
-        "CTYPE2": f"DEC--{proj}",
-        "CRVAL1": float(ra),
-        "CRVAL2": float(dec),
-        "CRPIX1": (size + 1) / 2.0,
-        "CRPIX2": (size + 1) / 2.0,
-        "CDELT1": -SCALE,
-        "CDELT2": SCALE,
-    }
+    """The WCS header of the tile cutout at canvas offset ``(x0, y0)``: the
+    canvas WCS translated by ``(x0, y0)`` — same CRVAL/CTYPE/CDELT, CRPIX
+    shifted by ``-(x0, y0)`` — so the tile WCS is EXACTLY the canvas WCS
+    translated (tile pixel ``(x, y)`` is canvas pixel ``(x0 + x, y0 + y)``).
+
+    A per-tile CRVAL (computed through a pixel->world round trip) instead
+    reproduces the translation only up to the ~0.03 px CAR round-trip noise:
+    the integer-shift path hides that by rounding the offset, but a real
+    reprojection (reproject) exposes it, so the synthetic tiles carry the
+    exact translation."""
+    header = canvas_header(CANVAS, proj)
+    header["CRPIX1"] = header["CRPIX1"] - x0
+    header["CRPIX2"] = header["CRPIX2"] - y0
+    return header
 
 
 def make_tile(canvas: np.ndarray, x0: int, y0: int, size: int = TILE, proj: str = "CAR") -> Tile:
@@ -179,6 +181,13 @@ def date_obs_str(i: int, seconds: int = 10) -> str:
     """The DATE-OBS of tile ``i``: T0 + i*seconds, naive ISOT (UTC)."""
     instant = T0 + timedelta(seconds=seconds * i)
     return instant.isoformat(timespec="milliseconds").replace("+00:00", "")
+
+
+def mjd_obs(i: int, seconds: int = 10) -> float:
+    """The MJD-OBS matching :func:`date_obs_str` (what wcslib's datfix derives
+    from DATE-OBS when MJD-OBS is absent). Carrying both cards keeps
+    ``WCS(header)`` free of the astropy ``FITSFixedWarning`` datfix note."""
+    return Time(date_obs_str(i, seconds).replace("+00:00", ""), scale="utc").mjd
 
 
 def tile_fits_bytes(
@@ -200,6 +209,7 @@ def tile_fits_bytes(
         for key, value in tile_header(x0, y0, size, proj).items():
             hdu.header[key] = value
     hdu.header["DATE-OBS"] = date_obs_str(i)
+    hdu.header["MJD-OBS"] = mjd_obs(i)
     hdu.header["EXPTIME"] = 10.0
     hdu.header["OBJECT"] = "M 42"
     buf = io.BytesIO()
@@ -391,6 +401,7 @@ def test_stitch_session_rgb_tiles(project):
         for key, value in tile_header(x0, y0).items():
             hdu.header[key] = value
         hdu.header["DATE-OBS"] = date_obs_str(i)
+        hdu.header["MJD-OBS"] = mjd_obs(i)
         buf = io.BytesIO()
         pyfits.HDUList([hdu]).writeto(buf)
         return buf.getvalue()
@@ -486,8 +497,14 @@ def test_stitch_session_bad_parameters(project):
         stitch_session(project, sid, blend="bogus")  # type: ignore[arg-type]
     with pytest.raises(MosaicError, match="feather_px"):
         stitch_session(project, sid, feather_px=0.0)
-    # reproject is not installed in this environment -> clear error
-    with pytest.raises(MosaicError, match="reproject"):
+    # use_reproject=True requires the optional 'reproject' package: without
+    # it a clear MosaicError is raised; with it (the dev group carries it
+    # since test-hygiene 01, so test_stitch_tiles_reproject_path runs) the
+    # reproject path simply succeeds
+    if importlib.util.find_spec("reproject") is None:
+        with pytest.raises(MosaicError, match="reproject"):
+            stitch_session(project, sid, use_reproject=True)
+    else:
         stitch_session(project, sid, use_reproject=True)
 
 
@@ -612,8 +629,11 @@ def test_stitch_tiles_single_tile_and_out_cards():
     mosaic, cards = stitch_tiles([tile], use_reproject=False)
     assert mosaic.shape == (TILE, TILE)
     assert np.allclose(mosaic, canvas[48 : 48 + TILE, 32 : 32 + TILE])
-    # the output cards carry the reference WCS (CRPIX unchanged: min = 0)
-    assert math.isclose(float(cards["CRPIX1"]), (TILE + 1) / 2.0)
+    # the output cards carry the reference WCS (CRPIX unchanged: min = 0);
+    # the tile WCS is the canvas WCS translated by (32, 48), so its CRPIX
+    # is the canvas CRPIX minus the cutout offset
+    assert math.isclose(float(cards["CRPIX1"]), (CANVAS + 1) / 2.0 - 32)
+    assert math.isclose(float(cards["CRPIX2"]), (CANVAS + 1) / 2.0 - 48)
     assert cards["CTYPE1"] == "RA---CAR"
     out_wcs = WCS(cards)
     ref_wcs = WCS(tile_header(32, 48))

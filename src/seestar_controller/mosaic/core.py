@@ -167,7 +167,7 @@ def tile_offset_px(ref_wcs: Any, tile: Tile) -> tuple[float, float]:
 def _reproject_available() -> bool:
     """Whether the optional :mod:`reproject` package is importable (lazy)."""
     try:
-        import reproject  # noqa: F401  # ty: ignore[import-not-found]
+        import reproject  # noqa: F401
     except Exception:  # noqa: BLE001 — any import failure means "not installed"
         return False
     return True
@@ -348,14 +348,22 @@ def _place_reproject(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Reproject one tile onto the canvas WCS (optional :mod:`reproject`);
     returns the full-canvas data (NaN outside the footprint) and weight."""
-    from reproject import reproject_interp  # ty: ignore[import-not-found]
+    from reproject import reproject_interp
 
     h, w = canvas2d
     data = np.asarray(tile.data, dtype=np.float64)
     tile_wcs_ = tile_wcs(tile)
+    # the feather ramp is per-TILE, but reproject_interp returns CANVAS-shaped
+    # arrays — reproject the ramp onto the canvas as well (same transform), so
+    # footprint * ramp is well-defined; at integer offsets the spline returns
+    # the nodal values, so the ramp stays exact
+    warr, _wfoot = reproject_interp((weight2d, tile_wcs_), out_wcs, shape_out=(h, w))
+    # reproject_interp returns NaN outside the footprint; the footprint is 0
+    # there, and 0 * NaN == NaN would poison the weight sum — zero the NaNs
+    warr = np.where(np.isnan(warr), 0.0, np.asarray(warr, dtype=np.float64))
     if data.ndim == 2:
         arr, footprint = reproject_interp((data, tile_wcs_), out_wcs, shape_out=(h, w))
-        return np.asarray(arr, dtype=np.float64), np.asarray(footprint, dtype=np.float64) * weight2d
+        return np.asarray(arr, dtype=np.float64), np.asarray(footprint, dtype=np.float64) * warr
     channels = []
     weights = []
     for c in range(data.shape[2]):
@@ -364,7 +372,7 @@ def _place_reproject(
         weights.append(np.asarray(footprint, dtype=np.float64))
     arr = np.stack(channels, axis=-1)
     footprint = np.min(np.stack(weights, axis=0), axis=0)  # valid where every channel is
-    return arr, footprint * weight2d
+    return arr, footprint * warr
 
 
 def stitch_tiles(

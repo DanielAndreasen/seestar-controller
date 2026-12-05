@@ -33,6 +33,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 
 from seestar_controller.store import (
     KIND_STACK,
@@ -130,6 +131,7 @@ def fits_bytes(data: np.ndarray, *, date_obs: str | None = "2026-11-20T22:00:00.
     hdu = pyfits.PrimaryHDU(data=np.asarray(data, dtype=np.float32))
     if date_obs is not None:
         hdu.header["DATE-OBS"] = date_obs
+        hdu.header["MJD-OBS"] = Time(date_obs.replace("+00:00", ""), scale="utc").mjd
     hdu.header["EXPTIME"] = 10.0
     hdu.header["GAIN"] = 50
     hdu.header["OBJECT"] = "M 42"

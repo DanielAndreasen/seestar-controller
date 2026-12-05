@@ -417,7 +417,14 @@ def _solve_with_solve_field(
                 "cannot read the solution"
             )
         try:
-            wcs = WCS(pyfits.getheader(str(wcs_file)))
+            wcs_header = pyfits.getheader(str(wcs_file))
+            # a solve-field .wcs is a header-only file (NAXIS=0): the NAXIS
+            # card describes no image, and astropy would warn "The WCS
+            # transformation has more axes (2) than the image it is
+            # associated with (0)" — drop it, there is no image to match
+            if "NAXIS" in wcs_header:
+                del wcs_header["NAXIS"]
+            wcs = WCS(wcs_header)
         except Exception as exc:
             raise SolveError(f"cannot parse the solve-field WCS file: {exc}") from exc
         # the matched-star count and RMS of the solve: the row count of the

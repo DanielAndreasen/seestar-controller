@@ -43,6 +43,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from astropy.io import fits as pyfits
+from astropy.time import Time
 
 from seestar_controller import photometry
 from seestar_controller.catalog.coords import J2000Coord, angular_distance
@@ -135,6 +136,7 @@ def fits_bytes(data: np.ndarray, *, wcs: dict | None = None, date_obs: str = DAT
     """A small valid FITS file with the given data + WCS header cards."""
     hdu = pyfits.PrimaryHDU(data=data)
     hdu.header["DATE-OBS"] = date_obs
+    hdu.header["MJD-OBS"] = Time(date_obs.replace("+00:00", ""), scale="utc").mjd
     hdu.header["EXPTIME"] = 10.0
     hdu.header["GAIN"] = 50
     hdu.header["OBJECT"] = "M 42"
@@ -300,6 +302,7 @@ def no_wcs_header() -> dict:
         "RA": 359.47083,
         "DEC": 56.726111,
         "DATE-OBS": "2026-11-20T21:33:33.024310",
+        "MJD-OBS": Time("2026-11-20T21:33:33.024310", scale="utc").mjd,
         "OBJECT": "M 31",
     }
 
