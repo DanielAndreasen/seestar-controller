@@ -52,7 +52,13 @@ from .resilience import (
 from .transport import ConnectionLostError, LinkTransport, RpcError
 
 #: Device-facade names re-exported lazily from :mod:`.device`.
-_DEVICE_EXPORTS = ("Device", "DeviceState", "StackingProgress", "GotoTimeoutError")
+_DEVICE_EXPORTS = (
+    "Device",
+    "DeviceState",
+    "HeaterState",
+    "StackingProgress",
+    "GotoTimeoutError",
+)
 #: Preview-stream names re-exported lazily from :mod:`.preview`.
 _PREVIEW_EXPORTS = (
     "PreviewStream",
@@ -87,6 +93,7 @@ __all__ = [
     "DeviceState",
     "FrameThrottle",
     "GotoTimeoutError",
+    "HeaterState",
     "InvalidKeyError",
     "KeyExtractionError",
     "KeyManagementError",

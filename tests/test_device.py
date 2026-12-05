@@ -11,6 +11,7 @@ from seestar_controller.link.device import (
     Device,
     DeviceState,
     GotoTimeoutError,
+    HeaterState,
     StackingProgress,
     connect,
 )
@@ -234,3 +235,99 @@ def test_mock_rejects_out_of_range_goto_at_protocol_level(transport):
         transport.request("scope_goto_target", {"ra": 99.0, "dec": 0.0})
     with pytest.raises(RpcError):
         transport.request("scope_goto_target", {"ra": "abc", "dec": 0.0})
+
+
+# --- dew heater (dew-heater-control ticket 01) ---------------------------------
+
+
+def test_dew_heater_round_trip_on_off(device, mock_scope):
+    """set_dew_heater issues pi_output_set2 + the set_setting mirror and reads
+    the state back via pi_output_get2; the read-back lands on DeviceState."""
+    # initial read-back: off, with the full output shape
+    heater = device.heater_state()
+    assert heater == HeaterState(state=False, value=0.0, is_pwm=True, freq=1000)
+    assert heater.on is False
+    assert mock_scope.last_wire_params["pi_output_get2"] == "heater"
+    assert device.last_state is not None and device.last_state.heater == heater
+
+    heater = device.set_dew_heater(True)
+    assert heater.state is True and heater.on is True
+    # the wire commands: pi_output_set2 heater.state, set_setting mirror,
+    # pi_output_get2 "heater" read-back
+    assert mock_scope.last_wire_params["pi_output_set2"] == {"heater": {"state": True}}
+    assert mock_scope.last_wire_params["set_setting"] == {"heater_enable": True}
+    assert mock_scope.last_wire_params["pi_output_get2"] == "heater"
+    # the read-back is remembered on the state snapshot (and survives polls)
+    assert device.last_state.heater == heater
+    assert device.state().heater == heater
+
+    heater = device.set_dew_heater(False)
+    assert heater.state is False
+    assert mock_scope.last_wire_params["pi_output_set2"] == {"heater": {"state": False}}
+    assert mock_scope.last_wire_params["set_setting"] == {"heater_enable": False}
+    assert device.state().heater == heater
+
+
+def test_dew_heater_set_rejected_raises_rpc_error(device, mock_scope):
+    """A non-zero reply to pi_output_set2 propagates as RpcError and the
+    heater stays off on the scope."""
+    mock_scope.rpc_fail_codes["pi_output_set2"] = 204
+    with pytest.raises(RpcError) as excinfo:
+        device.set_dew_heater(True)
+    assert excinfo.value.reply.code == 204
+    assert device.heater_state().state is False
+
+
+def test_dew_heater_set_setting_mirror_failure_is_non_fatal(device, mock_scope):
+    """The set_setting mirror is best-effort: pi_output_set2 already applied,
+    so a failing mirror is logged, not raised."""
+    mock_scope.rpc_fail_codes["set_setting"] = 500
+    heater = device.set_dew_heater(True)
+    assert heater.state is True
+    assert mock_scope.last_wire_params["pi_output_set2"] == {"heater": {"state": True}}
+
+
+def test_heater_state_falls_back_to_get_setting(device, mock_scope):
+    """When pi_output_get2 is unusable, the on/off bit comes from
+    get_setting.heater_enable (value/is_pwm/freq unknown -> None)."""
+    mock_scope.rpc_fail_codes["pi_output_get2"] = 103
+    heater = device.heater_state()
+    assert heater == HeaterState(state=False)
+    # and the fallback sees the heater after a set
+    assert device.set_dew_heater(True).state is True
+    assert device.heater_state() == HeaterState(state=True)
+
+
+def test_heater_state_both_reads_fail_raises_original_error(device, mock_scope):
+    """pi_output_get2 AND get_setting both failing re-raises the pi_output_get2
+    RpcError."""
+    mock_scope.rpc_fail_codes["pi_output_get2"] = 103
+    mock_scope.rpc_fail_codes["get_setting"] = 500
+    with pytest.raises(RpcError) as excinfo:
+        device.heater_state()
+    assert excinfo.value.reply.code == 103
+
+
+def test_dew_heater_works_on_the_975_dialect(keypair):
+    """The output/settings RPCs are unchanged on fw 9.75 — served there too."""
+    from seestar_controller.link.mock_scope import MockScope
+
+    private_pem, public_pem = keypair
+    scope = MockScope("127.0.0.1", 0, 0, 0, public_pem=public_pem, firmware="9.75")
+    scope.start()
+    try:
+        d = Device.connect(
+            "127.0.0.1",
+            scope.command_port,
+            pem=private_pem,
+            heartbeat_interval=0.1,
+            request_timeout=2.0,
+        )
+        try:
+            assert d.set_dew_heater(True).state is True
+            assert scope.last_wire_params["pi_output_set2"] == {"heater": {"state": True}}
+            assert d.heater_state().state is True
+        finally:
+            d.disconnect()
+    finally:
+        scope.stop()

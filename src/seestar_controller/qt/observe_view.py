@@ -49,7 +49,16 @@ only place allowed to): it is never imported by the pure layer
 - the **Session log** button opens the ported
   :class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` (the
   capture's event log + the embedded session-report panel, ticket 10)
-  instead of the ticket-01 MVP plain-text dialog.
+  instead of the ticket-01 MVP plain-text dialog;
+- **dew-heater switch + status** (dew-heater-control ticket 01) — a
+  :class:`QCheckBox` under the night controls issuing
+  ``pi_output_set2 {"heater": {"state": …}}`` via
+  :meth:`~seestar_controller.link.device.Device.set_dew_heater` on a worker
+  thread (the RPC blocks on the scope's reply), with the read-back status
+  (``pi_output_get2 "heater"``) shown next to it. The switch is scope-gated
+  like the night controls (disabled while disconnected / offline), the
+  heater state is read back once per connection, and RPC errors revert the
+  switch and go to the toast (``show_toast``).
 
 The widget re-renders on every
 :class:`~seestar_controller.observing.observe_controller.ObserveViewState`
@@ -61,6 +70,7 @@ threads.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -68,6 +78,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -82,7 +93,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from seestar_controller.link.device import plain_rpc_message
+from seestar_controller.link.device import HeaterState, plain_rpc_message
 from seestar_controller.observing.observe_controller import (
     ObserveController,
     ObserveStateError,
@@ -112,6 +123,22 @@ SECTIONS_MIN_CONTENT_HEIGHT = 200
 #: Status text shown while a stop is in flight: the executor is stopping and
 #: the capture is downloading the final Stacked frame.
 STOPPING_STATUS_TEXT = "Stopping… downloading final frames…"
+
+#: Tooltip of the dew-heater switch in connected mode (dew-heater-control
+#: ticket 01): the switch issues ``pi_output_set2 {"heater": {"state": …}}``
+#: through the device facade.
+HEATER_TOOLTIP = "Switch the scope's anti-dew heater output on/off (pi_output_set2)"
+
+#: Heater status text while the state is unknown / being read back.
+HEATER_UNKNOWN_TEXT = "—"
+
+#: Heater status text while a switch RPC is in flight.
+HEATER_PENDING_TEXT = "…"
+
+#: The toast callable signature: ``show_toast(title: str) -> None`` (same as
+#: :data:`seestar_controller.qt.enhance_view.ShowToast` — duplicated here to
+#: keep this module's imports local).
+ShowToast = Callable[[str], None]
 
 _STATUS_STYLES = {
     "error": "color: #c01c28;",
@@ -187,7 +214,10 @@ class ObserveView(QWidget):
       in a vertical scroll area (the app's Observe page passes the ported
       night-timeline view + drift plot there, pyside6-migration ticket 10);
     - ``invoke_on_main`` — marshals dialog-presenting callbacks onto the Qt
-      main thread (the app binds it to a zero-timer call).
+      main thread (the app binds it to a zero-timer call);
+    - ``show_toast`` — an optional ``show_toast(title)`` callable (the window
+      passes its toast presenter); dew-heater RPC errors are reported
+      through it (fallback: the heater status label).
     """
 
     def __init__(
@@ -198,6 +228,7 @@ class ObserveView(QWidget):
         project: Any = None,
         sections: tuple[QWidget, ...] = (),
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
+        show_toast: ShowToast | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -209,6 +240,10 @@ class ObserveView(QWidget):
         )
         self._project = project
         self._invoke_on_main = invoke_on_main or _direct_invoke
+        #: the thread the widget was constructed on (the Qt main thread) —
+        #: :meth:`_marshal` runs callbacks directly there, queued elsewhere
+        self._main_thread_id = threading.get_ident()
+        self._show_toast = show_toast
         self._last_frame_key: tuple[Any, ...] | None = None
         self._log_dialog: SessionLogDialog | None = None
         self._stale_dialog: _StaleSessionDialog | None = None
@@ -217,6 +252,15 @@ class ObserveView(QWidget):
         #: controls are gated (disabled + offline tooltip) — see
         #: :meth:`set_scope_gated`.
         self._scope_gated = False
+        #: dew-heater control state (dew-heater-control ticket 01): the last
+        #: read-back :class:`~seestar_controller.link.device.HeaterState`
+        #: (None until read), whether a heater RPC is in flight on a worker
+        #: thread, whether the current connection's heater state was already
+        #: fetched, and a re-entrancy guard for programmatic switch updates
+        self._heater_state: HeaterState | None = None
+        self._heater_pending = False
+        self._heater_fetched = False
+        self._heater_updating = False
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -249,6 +293,7 @@ class ObserveView(QWidget):
             layout.addWidget(scrolled)
 
         self._controller.add_listener(self._on_state)
+        self.destroyed.connect(lambda *_a: self._on_destroyed())
         self._on_state(self._controller.snapshot)
 
     # -- construction ------------------------------------------------------------
@@ -301,6 +346,21 @@ class ObserveView(QWidget):
             controls.addWidget(button)
         controls.addStretch(1)
         left_layout.addLayout(controls)
+
+        # dew-heater switch + status (dew-heater-control ticket 01): the
+        # switch sends pi_output_set2 through the device facade (on a worker
+        # thread — the RPC blocks on the reply); scope-gated with the night
+        # controls in _on_state
+        heater_row = QHBoxLayout()
+        self._heater_switch = QCheckBox("Dew heater")
+        self._heater_switch.setToolTip(HEATER_TOOLTIP)
+        self._heater_switch.toggled.connect(self._on_heater_toggled)
+        heater_row.addWidget(self._heater_switch)
+        self._heater_status = QLabel(HEATER_UNKNOWN_TEXT)
+        self._heater_status.setStyleSheet("color: #9a9996;")
+        heater_row.addWidget(self._heater_status)
+        heater_row.addStretch(1)
+        left_layout.addLayout(heater_row)
 
         self._status_label = QLabel("")
         self._status_label.setWordWrap(True)
@@ -441,6 +501,21 @@ class ObserveView(QWidget):
         return self._status_label
 
     @property
+    def heater_switch(self) -> QCheckBox:
+        """The dew-heater on/off switch (dew-heater-control ticket 01)."""
+        return self._heater_switch
+
+    @property
+    def heater_status_label(self) -> QLabel:
+        """The dew-heater status label next to the switch ("on"/"off"/"—")."""
+        return self._heater_status
+
+    @property
+    def heater_state(self) -> HeaterState | None:
+        """The last read-back dew-heater state (None until read back)."""
+        return self._heater_state
+
+    @property
     def preview_label(self) -> QLabel:
         return self._preview_label
 
@@ -544,6 +619,20 @@ class ObserveView(QWidget):
         self._stop_button.setEnabled(state.night_active and not busy and not gated)
         self._park_button.setEnabled(connected and not busy and not gated)
 
+        # dew heater (dew-heater-control ticket 01): scope-gated like the
+        # night controls; once per connection the heater state is read back
+        # (async — the RPC must not block the main loop)
+        self._heater_switch.setToolTip(OFFLINE_SCOPE_TOOLTIP if gated else HEATER_TOOLTIP)
+        self._heater_switch.setEnabled(connected and not gated)
+        if not connected:
+            self._heater_fetched = False
+            if self._heater_state is not None:
+                self._heater_state = None
+                self._render_heater()
+        elif not self._heater_fetched and not self._heater_pending:
+            self._heater_fetched = True
+            self._fetch_heater_state()
+
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and
         # the final frames download.
@@ -562,6 +651,148 @@ class ObserveView(QWidget):
             _STATUS_STYLES["error" if error else "dim"]
         )
         self._status_label.setProperty("error", error)
+
+    # -- dew heater (dew-heater-control ticket 01) ---------------------------------
+
+    def _device(self) -> Any | None:
+        """The connected device facade (None while the scope is disconnected)."""
+        if self._controller.connection.status != ConnectionStatus.CONNECTED:
+            return None
+        return getattr(self._controller.connection, "device", None)
+
+    def _marshal(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` on the main thread — directly when already there,
+        marshalled through the injected ``invoke_on_main`` (a zero-timer
+        WITH the ``QApplication`` as context object) when called from a
+        worker thread. The callback is wrapped in a ``try/except
+        RuntimeError`` guard at EVERY call site, so a queued callback that
+        outlives the widget (destroyed meanwhile) cannot crash the main
+        loop."""
+
+        def run() -> None:
+            try:
+                fn()
+            except RuntimeError:
+                logger.debug("observe view callback on a destroyed widget")
+
+        if threading.get_ident() == self._main_thread_id:
+            run()
+        else:
+            self._invoke_on_main(run)
+
+    def _on_destroyed(self, *_args: Any) -> None:
+        """Teardown: stop observing the controller (the GTK original removed
+        its listener on destroy) — a destroyed widget must not receive
+        further controller notifications."""
+        self._controller.remove_listener(self._on_state)
+
+    def _render_heater(self) -> None:
+        """The heater status label from the last known heater state."""
+        if self._heater_state is None:
+            self._heater_status.setText(HEATER_UNKNOWN_TEXT)
+        else:
+            self._heater_status.setText("on" if self._heater_state.state else "off")
+
+    def _set_heater_switch(self, on: bool) -> None:
+        """Set the dew-heater switch programmatically (read-back / revert)
+        without re-triggering the toggle handler."""
+        self._heater_updating = True
+        try:
+            self._heater_switch.setChecked(bool(on))
+        finally:
+            self._heater_updating = False
+
+    def _fetch_heater_state(self) -> None:
+        """Read the heater state (``pi_output_get2 "heater"``) on a worker
+        thread — the RPC blocks on the scope's reply — and marshal the
+        outcome back through :meth:`_marshal`."""
+        device = self._device()
+        if device is None:
+            return
+        self._heater_pending = True
+
+        def work() -> None:
+            try:
+                heater = device.heater_state()
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - handled on the main thread
+                heater = None
+                error = exc
+            self._marshal(lambda: self._on_heater_read(heater, error))
+
+        threading.Thread(target=work, name="seestar-qt-heater-read", daemon=True).start()
+
+    def _on_heater_read(self, heater: HeaterState | None, error: BaseException | None) -> None:
+        """The async heater read-back landed (main thread): show it; a
+        failure just leaves the status unknown."""
+        self._heater_pending = False
+        if heater is None:
+            if error is not None:
+                logger.debug("heater state read failed", exc_info=error)
+            return
+        self._heater_state = heater
+        self._set_heater_switch(heater.state)
+        self._render_heater()
+
+    def _on_heater_toggled(self, on: bool) -> None:
+        """The dew-heater switch flipped (user action): run
+        ``device.set_dew_heater(on)`` on a worker thread and marshal the
+        outcome back; on error the switch reverts and the error goes to the
+        toast."""
+        if self._heater_updating:
+            return  # programmatic set (read-back / revert) — not a user action
+        device = self._device()
+        if device is None:
+            # not connected (the gating should have disabled the switch)
+            self._set_heater_switch(not on)
+            return
+        self._heater_pending = True
+        self._heater_status.setText(HEATER_PENDING_TEXT)
+
+        def work() -> None:
+            try:
+                heater = device.set_dew_heater(on)
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - toasted on the main thread
+                heater = None
+                error = exc
+            self._marshal(lambda: self._on_heater_set(on, heater, error))
+
+        threading.Thread(target=work, name="seestar-qt-dew-heater", daemon=True).start()
+
+    def _on_heater_set(
+        self, requested: bool, heater: HeaterState | None, error: BaseException | None
+    ) -> None:
+        """The set_dew_heater RPC landed (main thread): apply the read-back
+        state, or revert the switch and toast the error."""
+        self._heater_pending = False
+        if heater is None or error is not None:
+            self._set_heater_switch(
+                self._heater_state.state
+                if self._heater_state is not None
+                else not requested
+            )
+            self._render_heater()
+            self._toast_heater_error(error)
+            return
+        self._heater_state = heater
+        self._set_heater_switch(heater.state)
+        self._render_heater()
+
+    def _toast_heater_error(self, error: BaseException | None) -> None:
+        """A dew-heater RPC error goes to the toast (``show_toast``); without
+        a toast presenter it lands on the heater status label."""
+        plain = plain_rpc_message(error) if error is not None else None
+        text = (
+            plain
+            if plain is not None
+            else f"dew heater switch failed: {error}"
+        )
+        if self._show_toast is not None:
+            self._show_toast(text)
+        else:
+            self._heater_status.setText(text)
+
 
     # -- button handlers -----------------------------------------------------------------
 

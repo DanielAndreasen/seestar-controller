@@ -361,3 +361,79 @@ def test_invalid_frame_format_and_chunk_size_rejected():
         MockScope("127.0.0.1", 0, 0, 0, frame_format="png")
     with pytest.raises(ValueError, match="chunk_size"):
         MockScope("127.0.0.1", 0, 0, 0, chunk_size=0)
+
+
+# --- dew-heater output port + persistent settings (dew-heater-control ticket 01)
+
+
+def test_output_set2_get2_round_trip_heater(transport, mock_scope):
+    """pi_output_set2 switches the heater port, pi_output_get2 reads it back
+    with the live-probed shape (type/state/value/is_pwm/freq); the string
+    selector goes on the wire unchanged."""
+    result = transport.request("pi_output_set2", {"heater": {"state": True}})
+    assert result["state"] is True
+    assert mock_scope.last_wire_params["pi_output_set2"] == {"heater": {"state": True}}
+
+    read = transport.request("pi_output_get2", "heater")
+    assert mock_scope.last_wire_params["pi_output_get2"] == "heater"  # string, unwrapped
+    assert read == {"type": "other", "state": True, "value": 0.0, "is_pwm": True, "freq": 1000}
+
+    transport.request("pi_output_set2", {"heater": {"state": False}})
+    assert transport.request("pi_output_get2", "heater")["state"] is False
+
+
+def test_output_get2_without_selector_returns_all_ports(transport):
+    all_ports = transport.request("pi_output_get2")
+    assert isinstance(all_ports, list) and len(all_ports) == 1
+    assert all_ports[0]["type"] == "other"
+
+
+def test_output_set2_validation(transport):
+    """Malformed output specs -> 102; out-of-range duty with state:true ->
+    204 (live-observed on fw 9.75); a duty set updates the read-back value."""
+    from seestar_controller.link.transport import RpcError
+
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_set2", {"fan": {"state": True}})
+    assert e.value.reply.code == 102
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_set2", {"heater": {"state": "yes"}})
+    assert e.value.reply.code == 102
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_set2", {"heater": {"state": True, "value": 101}})
+    assert e.value.reply.code == 204
+    transport.request("pi_output_set2", {"heater": {"state": True, "value": 55}})
+    assert transport.request("pi_output_get2", "heater")["value"] == 55.0
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_get2", "fan")
+    assert e.value.reply.code == 102
+
+
+def test_settings_mirror_heater_enable(transport, mock_scope):
+    """set_setting/get_setting carry heater_enable, kept in sync with the
+    pi_output_set2 port state (single on/off source in the mock)."""
+    assert transport.request("get_setting")["heater_enable"] is False
+    transport.request("set_setting", {"heater_enable": True})
+    assert mock_scope.last_wire_params["set_setting"] == {"heater_enable": True}
+    assert transport.request("get_setting")["heater_enable"] is True
+    assert transport.request("pi_output_get2", "heater")["state"] is True
+    transport.request("pi_output_set2", {"heater": {"state": False}})
+    assert transport.request("get_setting")["heater_enable"] is False
+    from seestar_controller.link.transport import RpcError
+
+    with pytest.raises(RpcError) as e:
+        transport.request("set_setting", {"heater_enable": "yes"})
+    assert e.value.reply.code == 102
+
+
+def test_rpc_fail_codes_knob_forces_error_replies(transport, mock_scope):
+    """A method in rpc_fail_codes is answered with the forced code instead of
+    being served (error-path test knob)."""
+    from seestar_controller.link.transport import RpcError
+
+    mock_scope.rpc_fail_codes["pi_output_set2"] = 204
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_set2", {"heater": {"state": True}})
+    assert e.value.reply.code == 204
+    # the heater was NOT switched
+    assert transport.request("pi_output_get2", "heater")["state"] is False

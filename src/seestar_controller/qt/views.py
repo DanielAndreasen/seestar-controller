@@ -355,7 +355,9 @@ def build_view(
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``
-    defaults to). ``viewer_controller`` / ``editor_controller`` /
+    defaults to); ``show_toast`` is likewise forwarded to the Observe page
+    (dew-heater-control ticket 01: its dew-heater switch reports RPC errors
+    through the window's toast presenter). ``viewer_controller`` / ``editor_controller`` /
     ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
     forwarded to the Enhance page (pyside6-migration ticket 03, whose
     ticket-08 cross-match overlay panel renders the cross-match controller's
@@ -414,6 +416,10 @@ def build_view(
         kwargs: dict[str, Any] = {}
         if queue_controller is not None:
             kwargs["queue_controller"] = queue_controller
+        if show_toast is not None:
+            # dew-heater-control ticket 01: the Observe view reports
+            # dew-heater RPC errors through the window's toast presenter
+            kwargs["show_toast"] = show_toast
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         if observe_controller is None:

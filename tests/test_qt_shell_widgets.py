@@ -238,6 +238,20 @@ def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, win
     assert page.drift_plot.controller is qt_app.drift_controller
     assert window.drift_controller is qt_app.drift_controller
     assert qt_app.drift_controller.viewer_controller is qt_app.viewer_controller
+    # dew-heater-control ticket 01: the Observe page carries the dew-heater
+    # switch, and its RPC errors go through the window's toast presenter
+    # (the app passes show_toast down through build_view)
+    assert page.heater_switch is not None
+    assert page.heater_status_label is not None
+    assert page._show_toast is not None
+    page._show_toast("dew heater test toast")
+    qt_app.qt_app.processEvents()  # the zero-timer invoke_on_main lands
+    from PySide6.QtWidgets import QLabel
+
+    toast_texts = [
+        lb.text() for t in window.toast_area.toasts for lb in t.findChildren(QLabel)
+    ]
+    assert any("dew heater test toast" in text for text in toast_texts)
     assert page.sections == (page.visibility_view, page.drift_plot)
 
 

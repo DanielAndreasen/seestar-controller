@@ -24,6 +24,12 @@ operations in GLOSSARY vocabulary:
   framing; progress arrives as pushed ``Stack`` events;
 - :meth:`Device.park` — park the Scope (``scope_park``, unchanged on
   fw 9.75, mode -> parked);
+- :meth:`Device.set_dew_heater` / :meth:`Device.heater_state` — the
+  dew-heater ("Anti-Dew") output on/off: ``pi_output_set2`` with
+  ``{"heater": {"state": bool}}`` (mirrored by the persistent
+  ``set_setting {"heater_enable": bool}``) and read back via
+  ``pi_output_get2`` with the ``"heater"`` selector into a
+  :class:`HeaterState`, reflected on :attr:`DeviceState.heater`;
 - :meth:`Device.download_frames` — download **sub-frames** or **Stacks**
   (GLOSSARY) into a caller-given directory as ``.fits`` + ``.json`` metadata
   sidecar, written atomically (``list_frames`` / ``get_frame`` RPCs on
@@ -76,7 +82,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -112,6 +118,24 @@ GOTO_METHOD = "scope_goto_target"
 GOTO_METHOD_975 = compat.GOTO_METHOD_975
 #: RPC the facade uses to park the Scope.
 PARK_METHOD = "scope_park"
+
+#: RPC switching a Scope output port; the dew-heater ("Anti-Dew") is
+#: ``pi_output_set2 {"params": {"heater": {"state": <bool>}}}`` (unchanged
+#: across firmware dialects).
+OUTPUT_SET2_METHOD = "pi_output_set2"
+#: RPC reading a Scope output port back; ``pi_output_get2`` with the string
+#: selector ``"heater"`` -> ``result.{state, value, is_pwm, freq}`` (no
+#: params returns all ports as an array).
+OUTPUT_GET2_METHOD = "pi_output_get2"
+#: Persistent-setting RPCs; the phone app's heater toggle shows the
+#: ``heater_enable`` key (which of the two the firmware treats as canonical
+#: is undocumented — the app writes both, so the facade does too).
+SET_SETTING_METHOD = "set_setting"
+GET_SETTING_METHOD = "get_setting"
+#: The dew-heater ("Anti-Dew") output port selector for pi_output_set2/get2.
+HEATER_OUTPUT = "heater"
+#: The persistent ``set_setting`` key mirroring the heater on/off state.
+HEATER_ENABLE_SETTING = "heater_enable"
 
 #: Pushed event carrying slew progress; ``state`` is "slewing"/"complete".
 GOTO_EVENT = "ScopeGoto"
@@ -184,19 +208,87 @@ def _stacking_progress_from(payload: Mapping[str, Any]) -> StackingProgress:
 
 
 @dataclass(frozen=True)
+class HeaterState:
+    """The dew-heater ("Anti-Dew") output state, read back from the Scope.
+
+    ``state`` is the on/off bit — ``pi_output_get2 "heater"`` ->
+    ``result.state``, or the ``get_setting`` fallback's
+    ``heater_enable``. ``value`` is the duty percent (0-100,
+    ``result.value``), ``is_pwm`` / ``freq`` the PWM flags
+    (``result.is_pwm`` / ``result.freq``) — the last three are None when the
+    read-back did not carry them (the ``get_setting`` fallback only knows
+    the on/off bit). The power *level* is carried for read-back only;
+    setting it is the scope-telemetry ticket's job, not this facade's.
+    """
+
+    state: bool
+    value: float | None = None
+    is_pwm: bool | None = None
+    freq: int | None = None
+
+    @property
+    def on(self) -> bool:
+        return self.state
+
+
+def _opt_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_bool(raw: Any) -> bool | None:
+    return bool(raw) if raw is not None else None
+
+
+def _opt_int(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _heater_from_output(result: Mapping[str, Any]) -> HeaterState:
+    """Parse a ``pi_output_get2 "heater"`` result (or a state result's
+    ``"heater"`` mapping) into a :class:`HeaterState`.
+
+    Raises :class:`ValueError` when the mapping carries no ``state``.
+    """
+    if result.get("state") is None:
+        raise ValueError(f"heater output result carries no state: {dict(result)!r}")
+    return HeaterState(
+        state=bool(result.get("state")),
+        value=_opt_float(result.get("value")),
+        is_pwm=_opt_bool(result.get("is_pwm")),
+        freq=_opt_int(result.get("freq")),
+    )
+
+
+@dataclass(frozen=True)
 class DeviceState:
     """A snapshot of the Scope's device state.
 
     ``target`` is the current target's ``(ra, dec)`` in hours/degrees, or
     None when no target is set. ``target_name`` is the target's display name
     (``View.target_name`` on fw 9.75, with the last-goto name as fallback —
-    see :func:`_parse_app_state`), or None when unknown.
+    see :func:`_parse_app_state`), or None when unknown. ``heater`` is the
+    last known dew-heater state (:class:`HeaterState`), or None until it was
+    read back via :meth:`Device.heater_state` / :meth:`Device.set_dew_heater`
+    (plain :meth:`Device.state` polls do not issue the extra
+    ``pi_output_get2`` RPC; a state result that carries a ``"heater"``
+    mapping is parsed into it).
     """
 
     mode: str
     target: tuple[float, float] | None
     stacking: StackingProgress
     target_name: str | None = None
+    heater: HeaterState | None = None
 
     @property
     def ra(self) -> float | None:
@@ -279,11 +371,16 @@ def _parse_state(
     target_name = (
         str(target_name) if target_name is not None else None
     )
+    heater_raw = result.get("heater")
+    heater: HeaterState | None = None
+    if isinstance(heater_raw, Mapping) and heater_raw.get("state") is not None:
+        heater = _heater_from_output(heater_raw)
     return DeviceState(
         mode=mode,
         target=target,
         stacking=stacking,
         target_name=_resolve_target_name(target_name, target, goto_hint),
+        heater=heater,
     )
 
 
@@ -503,15 +600,23 @@ class Device:
         working method is cached per transport). On fw 9.75 the target
         name falls back to the last :meth:`goto` name when
         ``View.target_name`` is stale (a coordinate goto does not update
-        it — see :func:`_parse_app_state`).
+        it — see :func:`_parse_app_state`). The dew-heater state is not
+        polled here (that would add a ``pi_output_get2`` RPC to every
+        poll); ``state().heater`` keeps the last state read back via
+        :meth:`heater_state` / :meth:`set_dew_heater`.
         """
         method, result = compat.call(self._transport, compat.STATE_METHODS)
         with self._state_lock:
             goto_hint = self._last_goto
+            previous = self._last_state
         if method == GET_APP_STATE_METHOD:
             parsed = _parse_app_state(result, goto_hint=goto_hint)
         else:
             parsed = _parse_state(result, goto_hint=goto_hint)
+        if parsed.heater is None and previous is not None:
+            # the state RPC does not carry the heater port — keep the last
+            # known heater state instead of dropping it
+            parsed = replace(parsed, heater=previous.heater)
         with self._state_lock:
             self._last_state = parsed
         return parsed
@@ -600,6 +705,88 @@ class Device:
         """Park the Scope (mode -> parked). Returns the state after parking."""
         self._transport.request(PARK_METHOD)
         return self.state()
+
+    # -- dew heater ------------------------------------------------------------
+
+    def _remember_heater(self, heater: HeaterState) -> None:
+        """Fold a read-back heater state into the cached last state snapshot
+        (``last_state.heater`` / ``state().heater``)."""
+        with self._state_lock:
+            if self._last_state is not None:
+                self._last_state = replace(self._last_state, heater=heater)
+
+    def set_dew_heater(self, on: bool, *, timeout: float | None = None) -> HeaterState:
+        """Switch the dew-heater ("Anti-Dew") output on/off.
+
+        Sends ``pi_output_set2 {"params": {"heater": {"state": on}}}`` and
+        mirrors the persistent setting ``set_setting {"heater_enable": on}``
+        (which of the two the firmware treats as canonical is undocumented —
+        the phone app writes both, so the facade does too; a failing mirror
+        is logged, not raised). The duty/power level is NOT set here — that
+        is the scope-telemetry ticket's job.
+
+        Returns the read-back :class:`HeaterState` (also remembered on
+        :attr:`last_state`, i.e. ``state().heater``).
+        """
+        on = bool(on)
+        self._transport.request(
+            OUTPUT_SET2_METHOD, {HEATER_OUTPUT: {"state": on}}, timeout=timeout
+        )
+        try:
+            self._transport.request(
+                SET_SETTING_METHOD, {HEATER_ENABLE_SETTING: on}, timeout=timeout
+            )
+        except RpcError as exc:
+            logger.warning(
+                "set_setting %s mirror failed (pi_output_set2 already applied): %s",
+                HEATER_ENABLE_SETTING,
+                exc,
+            )
+        return self.heater_state(timeout=timeout)
+
+    def heater_state(self, *, timeout: float | None = None) -> HeaterState:
+        """Read the dew-heater output state back from the Scope.
+
+        Primary read: ``pi_output_get2`` with the string selector
+        ``"heater"`` -> ``result.{state, value, is_pwm, freq}``. When that
+        RPC is unusable (error reply or a result without ``state``), falls
+        back to ``get_setting`` -> ``heater_enable`` (on/off only, and only
+        when the heater GPIO read succeeds on the Scope). The result is
+        remembered on :attr:`last_state` (``state().heater``).
+        """
+        output_error: RpcError | None = None
+        result: Any = None
+        try:
+            result = self._transport.request(
+                OUTPUT_GET2_METHOD, HEATER_OUTPUT, timeout=timeout
+            )
+        except RpcError as exc:
+            output_error = exc
+        if isinstance(result, Mapping) and result.get("state") is not None:
+            heater = _heater_from_output(result)
+        else:
+            # pi_output_get2 unusable — the persistent setting knows at
+            # least the on/off bit
+            try:
+                setting = self._transport.request(GET_SETTING_METHOD, timeout=timeout)
+            except RpcError:
+                if output_error is not None:
+                    raise output_error from None
+                raise
+            if (
+                isinstance(setting, Mapping)
+                and setting.get(HEATER_ENABLE_SETTING) is not None
+            ):
+                heater = HeaterState(state=bool(setting[HEATER_ENABLE_SETTING]))
+            elif output_error is not None:
+                raise output_error
+            else:
+                raise ValueError(
+                    f"scope returned no heater state (pi_output_get2: {result!r}, "
+                    f"get_setting: {setting!r})"
+                )
+        self._remember_heater(heater)
+        return heater
 
     # -- stacking --------------------------------------------------------------
 

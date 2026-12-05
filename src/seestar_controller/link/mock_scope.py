@@ -35,6 +35,16 @@ a ``DATE-OBS`` header) and served over the wire — as ``list_frames`` /
 with an emulated HTTP fetch (:meth:`MockScope.fetch_http`) on the fw 9.75
 dialect — the frame-download RPCs the facade's
 :meth:`~seestar_controller.link.device.Device.download_frames` uses.
+The output ports and persistent settings are served in every dialect:
+``pi_output_set2`` / ``pi_output_get2`` carry the dew-heater ("Anti-Dew")
+port ``"heater"`` (``{"type", "state", "value", "is_pwm", "freq"}``; an
+out-of-range duty with ``state: true`` fails 204, like the real firmware),
+and ``set_setting`` / ``get_setting`` carry the ``heater_enable`` mirror —
+the commands the facade's
+:meth:`~seestar_controller.link.device.Device.set_dew_heater` /
+:meth:`~seestar_controller.link.device.Device.heater_state` use. A method
+listed in :attr:`MockScope.rpc_fail_codes` is answered with the forced
+reply code instead of being served (error-path test knob).
 
 Two firmware dialects are emulated (live-probed against the Seestar S50,
 station mode, fw 9.75, 2026-11-20 — see :mod:`.compat`); the ``firmware=``
@@ -98,6 +108,24 @@ FRAME_MAGIC = b"MOCKFRAME"
 
 #: Reply code used when a command arrives before the signed handshake.
 NOT_VERIFIED_CODE = 401
+
+#: RPC method names for the Scope's output ports and persistent settings.
+#: These are unchanged across the firmware dialects (unlike the state /
+#: goto / stacking names gated by ``firmware=``), so they are served in
+#: every mode; spelled out here (mirroring
+#: :mod:`seestar_controller.link.device`'s constants) so this module stays
+#: import-cycle free.
+OUTPUT_SET2_METHOD = "pi_output_set2"
+OUTPUT_GET2_METHOD = "pi_output_get2"
+SET_SETTING_METHOD = "set_setting"
+GET_SETTING_METHOD = "get_setting"
+#: The dew-heater ("Anti-Dew") output port name (on process type 2 firmware
+#: redirects it to ``wide_heater`` — the mock serves only ``heater``).
+HEATER_OUTPUT = "heater"
+#: The persistent ``set_setting`` key mirroring the heater on/off state.
+HEATER_ENABLE_SETTING = "heater_enable"
+#: Reply code for a malformed output/setting request.
+INVALID_PARAM_CODE = 102
 
 #: RPC method names of the legacy (fw < 9.75) dialect.
 LEGACY_METHODS = frozenset(
@@ -226,6 +254,10 @@ class _CommandConnection:
         self.scope.last_wire_params[method] = raw_params
         if isinstance(raw_params, Mapping):
             params = dict(raw_params)
+        elif isinstance(raw_params, str):
+            # a string selector (pi_output_get2 takes the port name as a
+            # plain string param) — wrap it so mapping-based handlers work
+            params = {"selector": raw_params}
         else:
             params = {"args": list(raw_params) if raw_params else []}
 
@@ -389,6 +421,26 @@ class MockScope:
         self.last_stack_params: dict[str, Any] | None = None
         self._stack_stop = threading.Event()
         self._stack_thread: threading.Thread | None = None
+
+        # -- outputs (pi_output_set2/get2) + persistent settings --------------
+        self._heater_lock = threading.Lock()
+        #: the dew-heater ("Anti-Dew") output port served by
+        #: pi_output_set2 / pi_output_get2 — the live-probed read-back shape
+        #: ``{"type": "other", "state": bool, "value": float,
+        #:   "is_pwm": true, "freq": int}``; ``state`` is also the
+        #: ``heater_enable`` persistent setting (single on/off source)
+        self._heater: dict[str, Any] = {
+            "type": "other",
+            "state": False,
+            "value": 0.0,
+            "is_pwm": True,
+            "freq": 1000,
+        }
+        #: persistent settings served by get_setting / written by set_setting
+        self._settings: dict[str, Any] = {HEATER_ENABLE_SETTING: False}
+        #: method -> reply code to force instead of serving it (test knob
+        #: for error paths, checked first in handle_scope_command)
+        self.rpc_fail_codes: dict[str, int] = {}
 
         # -- frame store (what list_frames / get_frame serve) -----------------
         self._frames_lock = threading.Lock()
@@ -753,6 +805,101 @@ class MockScope:
             "lapse_ms": final["lapse_ms"],
             "frames": final["frames"],
         }
+
+    # -- outputs (pi_output_set2/get2) + persistent settings ------------------
+
+    def _handle_output_set2(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``pi_output_set2 {"heater": {"state": bool, "value"?, "freq"?}}`` —
+        switch the dew-heater ("Anti-Dew") output port.
+
+        ``state`` (bool) is required; ``value`` is the duty percent (0-100)
+        and ``freq`` the PWM Hz — both optional, a state-only set keeps the
+        current duty. An out-of-range ``value`` with ``state: true`` fails
+        204 (live-observed on fw 9.75); malformed params -> 102, unknown
+        output port -> 102. The on/off is also stored as the
+        ``heater_enable`` persistent setting (the phone app writes both
+        ``pi_output_set2`` and ``set_setting``; the mock keeps one source).
+        """
+        if not isinstance(params, Mapping) or HEATER_OUTPUT not in params:
+            return (
+                True,
+                {"error": f"expected a single {HEATER_OUTPUT!r} output, got {dict(params)!r}"},
+                INVALID_PARAM_CODE,
+            )
+        spec = params[HEATER_OUTPUT]
+        if not isinstance(spec, Mapping):
+            return True, {"error": f"{HEATER_OUTPUT} spec must be an object"}, INVALID_PARAM_CODE
+        state = spec.get("state")
+        if not isinstance(state, bool):
+            return (
+                True,
+                {"error": f"{HEATER_OUTPUT}.state must be a bool, got {state!r}"},
+                INVALID_PARAM_CODE,
+            )
+        value = spec.get("value")
+        if value is not None:
+            try:
+                value_f = float(value)
+            except (TypeError, ValueError):
+                return True, {"error": f"{HEATER_OUTPUT}.value must be a number"}, INVALID_PARAM_CODE
+            if state and not 0.0 <= value_f <= 100.0:
+                # live-observed: out-of-range duty with state:true fails 204
+                return True, {"error": f"{HEATER_OUTPUT}.value out of range: {value_f}"}, compat.OUT_OF_LIMIT_CODE
+        freq = spec.get("freq")
+        if freq is not None:
+            try:
+                freq = int(freq)
+            except (TypeError, ValueError):
+                return True, {"error": f"{HEATER_OUTPUT}.freq must be an int"}, INVALID_PARAM_CODE
+        with self._heater_lock:
+            if value is not None:
+                self._heater["value"] = value_f
+            if freq is not None:
+                self._heater["freq"] = freq
+            self._heater["state"] = state
+            self._heater["is_pwm"] = True  # forced true for the heater
+            self._settings[HEATER_ENABLE_SETTING] = state
+            result = dict(self._heater)
+        return True, result, 0
+
+    def _handle_output_get2(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``pi_output_get2``: with the string selector ``"heater"`` the
+        result is that port's dict ``{"type", "state", "value", "is_pwm",
+        "freq"}``; with no selector the result is ALL ports as an array.
+        An unknown selector -> 102."""
+        selector = params.get("selector") if isinstance(params, Mapping) else None
+        if selector is None:
+            with self._heater_lock:
+                return True, [dict(self._heater)], 0
+        if selector != HEATER_OUTPUT:
+            return True, {"error": f"unknown output {selector!r}"}, INVALID_PARAM_CODE
+        with self._heater_lock:
+            return True, dict(self._heater), 0
+
+    def _handle_set_setting(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``set_setting``: persistent settings; ``{"heater_enable": bool}``
+        mirrors the dew-heater on/off (what the phone app's toggle shows).
+        Other keys are stored and echoed by ``get_setting``."""
+        if not isinstance(params, Mapping):
+            return True, {"error": "expected object params"}, INVALID_PARAM_CODE
+        if HEATER_ENABLE_SETTING in params and not isinstance(params[HEATER_ENABLE_SETTING], bool):
+            return (
+                True,
+                {"error": f"{HEATER_ENABLE_SETTING} must be a bool"},
+                INVALID_PARAM_CODE,
+            )
+        with self._heater_lock:
+            self._settings.update(dict(params))
+            if HEATER_ENABLE_SETTING in params:
+                self._heater["state"] = bool(params[HEATER_ENABLE_SETTING])
+        return True, 0, 0
+
+    def _handle_get_setting(self, params: Mapping[str, Any]) -> tuple[bool, Any, int]:
+        """``get_setting``: the persistent settings, incl. ``heater_enable``
+        (the real scope returns it only when the heater GPIO read succeeds;
+        the mock always does)."""
+        with self._heater_lock:
+            return True, dict(self._settings), 0
 
     # -- frame store: add_frame / list_frames / get_frame ---------------------
 
@@ -1134,8 +1281,19 @@ class MockScope:
 
         The ``firmware=`` knob gates the two dialects: on ``"9.75"`` the
         legacy names answer code 103 (method not found), on ``"legacy"`` the
-        fw 9.75 names do; ``"both"`` serves every name.
+        fw 9.75 names do; ``"both"`` serves every name. The output-port and
+        setting RPCs (``pi_output_set2`` / ``pi_output_get2`` /
+        ``set_setting`` / ``get_setting``) are unchanged across dialects
+        and served in every mode; a method listed in
+        :attr:`rpc_fail_codes` is answered with the forced code instead of
+        being served (error-path test knob).
         """
+        if method in self.rpc_fail_codes:
+            return (
+                True,
+                {"error": f"forced failure for {method}"},
+                self.rpc_fail_codes[method],
+            )
         if self.firmware == "9.75" and method in LEGACY_METHODS:
             return True, {"error": "method not found"}, compat.METHOD_NOT_FOUND_CODE
         if self.firmware == "legacy" and method in METHODS_975:
@@ -1156,6 +1314,16 @@ class MockScope:
             return self._handle_page_number(params)
         if method == compat.PAGE_NAME_METHOD:
             return self._handle_page_name(params)
+
+        # -- outputs + persistent settings (all dialects) ----------------------
+        if method == OUTPUT_SET2_METHOD:
+            return self._handle_output_set2(params)
+        if method == OUTPUT_GET2_METHOD:
+            return self._handle_output_get2(params)
+        if method == SET_SETTING_METHOD:
+            return self._handle_set_setting(params)
+        if method == GET_SETTING_METHOD:
+            return self._handle_get_setting(params)
 
         # -- legacy dialect (fw < 9.75) ---------------------------------------
         if method == "get_scope_state":

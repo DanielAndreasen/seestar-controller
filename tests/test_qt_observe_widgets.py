@@ -23,9 +23,18 @@ Start/Pause/Skip/Stop/Park buttons call the controller's passthroughs (with
 an inline error when start fails), ObserveViewState snapshots re-render the
 progress rows / preview / button sensitivity, a stale open session opens
 the resume/close dialog, and a preview frame lands in the preview image.
+The dew-heater switch (dew-heater-control ticket 01) is covered too: the
+heater state is read back once per connection on a worker thread and
+marshalled onto the main thread, flipping the switch runs
+``device.set_dew_heater`` on a worker thread with the outcome landed via
+``_marshal``, a failing RPC reverts the switch and toasts the error, the
+switch is scope-gated (disabled while disconnected / offline), and the
+worker-thread / destroyed-widget / listener-teardown regressions hold.
 """
 
 import dataclasses
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,10 +43,13 @@ import pytest
 
 pytest.importorskip("PySide6")
 
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
+from test_qt_enhance_widgets import pump
 
 from seestar_controller.catalog.coords import J2000Coord
 from seestar_controller.catalog.simbad import NameNotFoundError
+from seestar_controller.link.device import HeaterState
 from seestar_controller.link.image import Frame
 from seestar_controller.link.preview import PreviewFrame, decode_payload
 from seestar_controller.observing import (
@@ -51,6 +63,7 @@ from seestar_controller.observing import (
 )
 from seestar_controller.store.sessions import Session
 from seestar_controller.ui.connection import ConnectionStatus
+from seestar_controller.ui.mode import OFFLINE_SCOPE_TOOLTIP
 
 COORD_A = J2000Coord(ra_deg=83.8215, dec_deg=-5.39114)  # ~ M 42
 COORD_B = J2000Coord(ra_deg=10.68, dec_deg=41.27)  # ~ M 31
@@ -355,9 +368,10 @@ class StubObserveController:
         *,
         status=ConnectionStatus.CONNECTED,
         project=None,
+        device=None,
     ):
         self._queue_controller = queue_controller
-        self.connection = SimpleNamespace(status=status)
+        self.connection = SimpleNamespace(status=status, device=device)
         self.project = project
         self._snapshot = ObserveViewState(
             executor_state=ExecutorState.IDLE,
@@ -391,6 +405,11 @@ class StubObserveController:
         self._snapshot = dataclasses.replace(self._snapshot, **changes)
         for listener in list(self.listeners):
             listener(self._snapshot)
+
+    def set_connection(self, status, device=None):
+        """Mutate the connection (test hook) and re-notify the listeners."""
+        self.connection = SimpleNamespace(status=status, device=device)
+        self.set_snapshot()
 
     def add_listener(self, listener):
         self.listeners.append(listener)
@@ -642,3 +661,216 @@ def test_observe_view_log_button_without_capture_shows_status(observe_view):
     observe_view.log_button.click()
     assert "no session yet" in observe_view.status_label.text()
     assert observe_view.log_dialog is None
+
+
+# --- dew-heater switch + status (dew-heater-control ticket 01) -------------------
+
+
+class FakeHeaterDevice:
+    """Duck-typed device facade for the dew-heater widget tests — no network,
+    no scope: records the calls, serves a crafted heater state, can fail."""
+
+    def __init__(self, *, on: bool = False, error: Exception | None = None):
+        self._on = on
+        self._error = error
+        self.calls: list[bool] = []
+        self.call_threads: list[int] = []
+        self.reads = 0
+
+    def heater_state(self) -> HeaterState:
+        self.reads += 1
+        if self._error is not None:
+            raise self._error
+        return HeaterState(state=self._on, value=0.0, is_pwm=True, freq=1000)
+
+    def set_dew_heater(self, on: bool) -> HeaterState:
+        self.calls.append(bool(on))
+        self.call_threads.append(threading.get_ident())
+        if self._error is not None:
+            raise self._error
+        self._on = bool(on)
+        return self.heater_state()
+
+
+def wait_until(qapp, predicate, timeout: float = 10.0) -> bool:
+    """Pump the Qt event loop until ``predicate`` holds (offscreen there is
+    no real main loop running in tests, so the queued zero-timer
+    ``invoke_on_main`` callbacks only run while pumping)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pump(qapp, rounds=5)
+        if predicate():
+            return True
+        time.sleep(0.01)
+    pump(qapp)
+    return predicate()
+
+
+@pytest.fixture()
+def heater_device():
+    return FakeHeaterDevice()
+
+
+@pytest.fixture()
+def heater_stub(controller, heater_device):
+    """A stub observe controller whose connection carries the fake device."""
+    return StubObserveController(controller, project=object(), device=heater_device)
+
+
+@pytest.fixture()
+def heater_view(qapp, heater_stub):
+    """An ObserveView wired like the app wires it: the zero-timer
+    ``invoke_on_main`` (worker callbacks land on the main thread while
+    pumping) and a recording ``show_toast``."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    toasts: list[str] = []
+    view = ObserveView(
+        heater_stub, invoke_on_main=invoke_on_main, show_toast=toasts.append
+    )
+    yield view, toasts
+    view.deleteLater()
+    pump(qapp)
+
+
+def test_observe_view_heater_state_read_back_on_connect(qapp, heater_stub, heater_view, heater_device):
+    """While connected, the view reads the heater state once (async, off the
+    main loop) and shows it: switch position + status label."""
+    view, _toasts = heater_view
+    assert view.heater_switch.isEnabled()  # connected -> scope-gated open
+    assert view.heater_status_label.text() in ("—", "off")  # read may still be in flight
+    assert wait_until(qapp, lambda: view.heater_status_label.text() == "off")
+    assert heater_device.reads >= 1
+    assert not view.heater_switch.isChecked()
+    assert view.heater_state == HeaterState(state=False, value=0.0, is_pwm=True, freq=1000)
+
+
+def test_observe_view_heater_toggle_drives_device_on_worker_thread(qapp, heater_stub, heater_view, heater_device):
+    """Flipping the switch runs ``device.set_dew_heater(on)`` on a worker
+    thread (the RPC must not block the main loop) and the read-back lands on
+    the main thread via the marshalled callback."""
+    view, toasts = heater_view
+    assert wait_until(qapp, lambda: view.heater_status_label.text() == "off")
+
+    landed_idents: list[int] = []
+    original = view._on_heater_set
+
+    def spy(*args):
+        landed_idents.append(threading.get_ident())
+        original(*args)
+
+    view._on_heater_set = spy  # looked up at call time inside the worker lambda
+    view.heater_switch.setChecked(True)  # the user action
+    assert wait_until(qapp, lambda: view.heater_status_label.text() == "on")
+    assert heater_device.calls == [True]
+    # the RPC ran on a worker thread, the outcome landed on the main thread
+    assert heater_device.call_threads[0] != threading.main_thread().ident
+    assert landed_idents == [threading.main_thread().ident]
+    assert view.heater_switch.isChecked()
+    assert view.heater_state is not None and view.heater_state.state is True
+    assert toasts == []
+
+
+def test_observe_view_heater_error_toasts_and_reverts(qapp, heater_stub, heater_view, heater_device):
+    """A failing set_dew_heater reverts the switch to the last known state
+    and reports the error through the toast (show_toast)."""
+    view, toasts = heater_view
+    assert wait_until(qapp, lambda: view.heater_status_label.text() == "off")
+    view.heater_switch.setChecked(True)  # switch on first (last known state: on)
+    assert wait_until(qapp, lambda: view.heater_status_label.text() == "on")
+    assert view.heater_switch.isChecked()
+
+    heater_device._error = RuntimeError("scope unreachable")
+    view.heater_switch.setChecked(False)  # user tries to switch off -> fails
+    assert wait_until(qapp, lambda: bool(toasts))
+    assert heater_device.calls == [True, False]  # the successful on, then the failed off
+    assert "scope unreachable" in toasts[-1]
+    # the switch reverted to the last known state (on) and the status shows it
+    assert view.heater_switch.isChecked()
+    assert view.heater_status_label.text() == "on"
+
+
+def test_observe_view_heater_switch_gated_when_disconnected(qapp, controller, heater_device):
+    """Scope-gating: while the scope is disconnected the switch is disabled
+    and the status is unknown; reconnecting re-reads the state."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    stub = StubObserveController(
+        controller, project=object(), status=ConnectionStatus.DISCONNECTED, device=None
+    )
+    view = ObserveView(stub, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    try:
+        assert not view.heater_switch.isEnabled()
+        assert view.heater_status_label.text() == "—"
+        assert heater_device.reads == 0  # no read attempted while disconnected
+
+        stub.set_connection(ConnectionStatus.CONNECTED, heater_device)
+        assert view.heater_switch.isEnabled()
+        assert wait_until(qapp, lambda: view.heater_status_label.text() == "off")
+        assert heater_device.reads >= 1
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
+def test_observe_view_heater_switch_gated_in_offline_mode(heater_view):
+    """Offline mode gates the dew-heater switch like the night controls
+    (disabled + the offline tooltip); ungating re-enables it."""
+    view, _toasts = heater_view
+    assert view.heater_switch.isEnabled()
+    view.set_scope_gated(True)
+    assert not view.heater_switch.isEnabled()
+    assert view.heater_switch.toolTip() == OFFLINE_SCOPE_TOOLTIP
+    view.set_scope_gated(False)
+    assert view.heater_switch.isEnabled()
+
+
+def test_observe_view_heater_marshal_worker_thread_and_destroyed_widget(qapp, controller, heater_stub):
+    """Regression tests for the heater worker callbacks: a callback
+    marshalled from a worker thread lands on the main thread, a callback
+    that outlives the widget (RuntimeError on the deleted C++ object) is
+    swallowed by the ``try/except RuntimeError`` guard in ``_marshal``, and
+    destroying the view removes its controller listener."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(heater_stub, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    assert view._on_state in heater_stub.listeners
+
+    # worker-thread regression: _marshal from a worker lands on the main thread
+    ran: list[int] = []
+
+    def record() -> None:
+        ran.append(threading.get_ident())
+
+    worker = threading.Thread(target=lambda: view._marshal(record))
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "worker thread stuck"
+    assert wait_until(qapp, lambda: bool(ran))
+    assert ran == [threading.main_thread().ident]
+
+    # teardown + destroyed-widget guard
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # -> destroyed
+    pump(qapp)
+    assert view._on_state not in heater_stub.listeners
+
+    def boom() -> None:
+        raise RuntimeError("wrapped C++ object already deleted")
+
+    view._marshal(boom)  # main-thread path: runs directly, guard catches
+    captured: list = []
+    view._invoke_on_main = captured.append
+    worker = threading.Thread(target=lambda: view._marshal(boom))
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(captured) == 1  # queued through the injected invoke_on_main
+    captured[0]()  # the guard swallows the RuntimeError — must not raise
+    # the real render path on the destroyed widget is guarded as well
+    view._marshal(lambda: view.heater_status_label.setText("boom"))
+    pump(qapp)

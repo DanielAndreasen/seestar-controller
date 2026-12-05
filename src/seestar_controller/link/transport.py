@@ -296,7 +296,7 @@ class LinkTransport:
     def request(
         self,
         method: str,
-        params: Mapping[str, Any] | Sequence[Any] | None = None,
+        params: Mapping[str, Any] | Sequence[Any] | str | None = None,
         *,
         timeout: float | None = None,
     ) -> Any:
@@ -306,7 +306,10 @@ class LinkTransport:
         some fw 9.75 methods take POSITIONAL params — ``scope_goto`` expects
         ``[ra_hours, dec_deg]`` (seestarpy ``raw.scope_goto`` sends
         ``'params': [ra, dec]``) — so a list/tuple is passed through to the
-        wire unchanged instead of being mangled by ``dict(params)``.
+        wire unchanged instead of being mangled by ``dict(params)``. A plain
+        string is likewise sent as a JSON string unchanged —
+        ``pi_output_get2`` takes the output port name (``"heater"``) as a
+        string selector.
 
         Raises :class:`RpcError` on a non-zero reply code,
         :class:`RequestTimeoutError` if no reply arrives within ``timeout``
@@ -321,16 +324,18 @@ class LinkTransport:
     def request_raw(
         self,
         method: str,
-        params: Mapping[str, Any] | Sequence[Any] | None = None,
+        params: Mapping[str, Any] | Sequence[Any] | str | None = None,
         *,
         timeout: float | None = None,
         suppress_scope_error: bool = False,
     ) -> Reply:
         """Send one request and return the correlated :class:`Reply`.
 
-        ``params`` may be a mapping (sent as a JSON object) or a list/tuple
+        ``params`` may be a mapping (sent as a JSON object), a list/tuple
         (sent as a JSON array, unchanged — fw 9.75 ``scope_goto`` takes
-        positional ``[ra, dec]`` and silently ignores a dict).
+        positional ``[ra, dec]`` and silently ignores a dict), or a plain
+        string (sent as a JSON string, unchanged — ``pi_output_get2`` takes
+        the output port name as a string selector).
 
         With ``suppress_scope_error=True`` a 103 (method not found) reply is
         still returned (and still resolves the future) but does not dispatch
@@ -347,9 +352,14 @@ class LinkTransport:
         msg: dict[str, Any] = {"id": next(self._ids), "method": method}
         if params:
             # Positional params (fw 9.75 scope_goto [ra, dec]) go on the wire
-            # as a JSON array; mappings as a JSON object.
+            # as a JSON array, a string selector (pi_output_get2 "heater") as
+            # a JSON string, mappings as a JSON object.
             msg["params"] = (
-                list(params) if isinstance(params, (list, tuple)) else dict(params)
+                list(params)
+                if isinstance(params, (list, tuple))
+                else params
+                if isinstance(params, str)
+                else dict(params)
             )
         future: Future[Reply] = Future()
         send_failed = False
