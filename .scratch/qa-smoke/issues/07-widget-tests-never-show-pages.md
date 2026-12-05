@@ -4,4 +4,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §1 note.
 
-**Status:** needs-triage
+**Status:** fixed in 75a65ac (merged to master; covered by the new page-show smoke tests from issue 01)

@@ -8,4 +8,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §1. Note: widget tests never `show()` pages, so the suite is green despite this.
 
-**Status:** needs-triage
+**Status:** fixed in 75a65ac (merged to master)
