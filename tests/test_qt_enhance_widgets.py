@@ -917,6 +917,15 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
     run_controller = RunController(
         picker_controller=picker_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 06: the shared analysis-page controllers
+    from seestar_controller.analysis import LightcurveController, PeriodController
+
+    lightcurve_controller = LightcurveController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    period_controller = PeriodController(
+        lightcurve_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -933,6 +942,8 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         picker_controller=picker_controller,
         suggest_controller=suggest_controller,
         run_controller=run_controller,
+        lightcurve_controller=lightcurve_controller,
+        period_controller=period_controller,
     )
     window = SeestarWindow(app)  # ty: ignore[invalid-argument-type]
     # (app is a namespace mirroring SeestarQtApplication — one QApplication

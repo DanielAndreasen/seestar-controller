@@ -160,6 +160,15 @@ def qt_app(qapp, tmp_path):
     run_controller = RunController(
         picker_controller=picker_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 06: the shared analysis-page controllers
+    from seestar_controller.analysis import LightcurveController, PeriodController
+
+    lightcurve_controller = LightcurveController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    period_controller = PeriodController(
+        lightcurve_controller, invoke_on_main=invoke_on_main
+    )
     return NS(
         qt_app=qapp,
         state=state,
@@ -176,6 +185,8 @@ def qt_app(qapp, tmp_path):
         picker_controller=picker_controller,
         suggest_controller=suggest_controller,
         run_controller=run_controller,
+        lightcurve_controller=lightcurve_controller,
+        period_controller=period_controller,
     )
 
 
@@ -198,6 +209,8 @@ def window(qt_app):
         picker_controller=qt_app.picker_controller,
         suggest_controller=qt_app.suggest_controller,
         run_controller=qt_app.run_controller,
+        lightcurve_controller=qt_app.lightcurve_controller,
+        period_controller=qt_app.period_controller,
     )
     yield win
     win.toasts.detach()

@@ -30,8 +30,15 @@ The **Astrometry** page is ported too (pyside6-migration ticket 05 —
 :class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the solve
 controls (the ticket-03 solve panel) + the annotated-image canvas with the
 WCS overlay, driven by the shared pure solve / viewer controllers passed in
-via :func:`build_view`). The other pages are placeholder pages until their
-follow-up migration tickets port them (lightcurve, H-R diagram, projects).
+via :func:`build_view`). The **Lightcurve** page is ported too
+(pyside6-migration ticket 06 —
+:class:`~seestar_controller.qt.lightcurve_view.LightcurvePage`: the
+mag-vs-JD plot + per-frame table with outlier flagging plus the
+periodogram/folded-lightcurve panel of
+:class:`~seestar_controller.qt.period_view.PeriodView`, driven by the shared
+pure analysis controllers passed in via :func:`build_view`). The other
+pages are placeholder pages until their follow-up migration tickets port
+them (H-R diagram, projects).
 
 The Qt shell's navigation entries are :data:`QT_VIEWS` — the pure-layer
 :data:`~seestar_controller.ui.state.VIEWS` plus the Qt-only
@@ -50,6 +57,8 @@ from typing import Any
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
+from seestar_controller.analysis.fold import PeriodController
+from seestar_controller.analysis.lightcurve import LightcurveController
 from seestar_controller.astrometry.controller import SolveController
 from seestar_controller.enhance.editor_controller import EditorController
 from seestar_controller.enhance.viewer_controller import ViewerController
@@ -69,6 +78,7 @@ from seestar_controller.ui.state import (
 
 from .astrometry_view import AstrometryPage
 from .enhance_view import EnhancePage
+from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
 
@@ -174,6 +184,16 @@ class QtAstrometryPage(AstrometryPage):
         super().__init__(**kwargs)
 
 
+class QtLightcurvePage(LightcurvePage):
+    """The Lightcurve page: the ported lightcurve plot + per-frame table and
+    the period-analysis panel (the pure-layer view id ``"lightcurve"`` is
+    :attr:`LightcurvePage.view_id`), so the window can treat every page
+    uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -186,6 +206,8 @@ def build_view(
     picker_controller: PickController | None = None,
     suggest_controller: SuggestionController | None = None,
     run_controller: RunController | None = None,
+    lightcurve_controller: LightcurveController | None = None,
+    period_controller: PeriodController | None = None,
     show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
@@ -211,6 +233,10 @@ def build_view(
     ``solve_controller`` / ``show_toast`` are forwarded to the Astrometry
     page (pyside6-migration ticket 05 — a fresh solve controller following a
     fresh viewer controller is created when omitted, so the page also
+    constructs standalone); ``lightcurve_controller`` /
+    ``period_controller`` are forwarded to the Lightcurve page
+    (pyside6-migration ticket 06 — a fresh period controller bound to a fresh
+    lightcurve controller is created when omitted, so the page also
     constructs standalone); ``invoke_on_main`` is bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
@@ -287,4 +313,13 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtAstrometryPage(**kwargs)
+    if view_id == "lightcurve":
+        kwargs = {}
+        if lightcurve_controller is not None:
+            kwargs["lightcurve_controller"] = lightcurve_controller
+        if period_controller is not None:
+            kwargs["period_controller"] = period_controller
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtLightcurvePage(**kwargs)
     return PlaceholderView(view_id)

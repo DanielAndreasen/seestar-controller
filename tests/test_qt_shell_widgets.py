@@ -99,6 +99,15 @@ def qt_app(qapp, tmp_path):
     run_controller = RunController(
         picker_controller=picker_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 06: the shared analysis-page controllers
+    from seestar_controller.analysis import LightcurveController, PeriodController
+
+    lightcurve_controller = LightcurveController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    period_controller = PeriodController(
+        lightcurve_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -115,6 +124,8 @@ def qt_app(qapp, tmp_path):
         picker_controller=picker_controller,
         suggest_controller=suggest_controller,
         run_controller=run_controller,
+        lightcurve_controller=lightcurve_controller,
+        period_controller=period_controller,
     )
 
 
@@ -137,6 +148,8 @@ def window(qt_app):
         picker_controller=qt_app.picker_controller,
         suggest_controller=qt_app.suggest_controller,
         run_controller=qt_app.run_controller,
+        lightcurve_controller=qt_app.lightcurve_controller,
+        period_controller=qt_app.period_controller,
     )
     yield win
     win.toasts.detach()
@@ -186,6 +199,24 @@ def test_sidebar_selection_switches_stack_and_pure_state(window):
     assert window.state.current_view_id == "photometry"
 
 
+def test_lightcurve_page_is_wired_to_the_shared_analysis_controllers(qt_app, window):
+    """pyside6-migration ticket 06: the Lightcurve page is wired to the app's
+    shared pure analysis controllers (the lightcurve controller follows the
+    shared viewer controller; the period controller is bound to it)."""
+    from seestar_controller.qt.lightcurve_view import LightcurvePage
+
+    page = window.view_page("lightcurve")
+    assert isinstance(page, LightcurvePage)
+    assert page.lightcurve_controller is qt_app.lightcurve_controller
+    assert page.period_controller is qt_app.period_controller
+    assert page.lightcurve_view.controller is qt_app.lightcurve_controller
+    assert page.period_view.controller is qt_app.period_controller
+    assert page.period_view.controller.lightcurve_controller is qt_app.lightcurve_controller
+    window.show_view("lightcurve")
+    assert window.view_stack.currentWidget().property("view_id") == "lightcurve"
+    assert window.state.current_view_id == "lightcurve"
+
+
 def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
     """pyside6-migration ticket 05: the Astrometry page is a Qt-shell
     navigation entry (beyond the pure-layer views) wired to the app's shared
@@ -208,15 +239,17 @@ def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
 def test_build_view_placeholders_and_unknown_id(qt_app):
     from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
+    from seestar_controller.qt.lightcurve_view import LightcurvePage
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.views import PlaceholderView, build_view
 
-    # observe + enhance + photometry + astrometry are ported (tickets 01 +
-    # 03 + 04 + 05); the rest are placeholders
+    # observe + enhance + photometry + astrometry + lightcurve are ported
+    # (tickets 01 + 03 + 04 + 05 + 06); the rest are placeholders
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
     assert isinstance(build_view("astrometry"), AstrometryPage)
-    for view_id in ("lightcurve", "hr-diagram", "projects"):
+    assert isinstance(build_view("lightcurve"), LightcurvePage)
+    for view_id in ("hr-diagram", "projects"):
         page = build_view(view_id)
         assert isinstance(page, PlaceholderView)
         assert page.view_id == view_id

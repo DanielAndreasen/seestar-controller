@@ -104,8 +104,16 @@ follows the shared viewer controller, marshalling worker-thread results via
 :func:`invoke_on_main`): its solve controls (the ticket-03 solve panel) and
 its annotated-image canvas with the WCS overlay (rendered through the
 controller's public annotated-export on a worker thread) both follow the
-stack open in the shared viewer. The other pages are placeholders until
-their follow-up migration tickets.
+stack open in the shared viewer.
+
+Analysis views (pyside6-migration ticket 06): the **Lightcurve** page
+(``build_view("lightcurve")``) is driven by the shared
+:class:`~seestar_controller.analysis.lightcurve.LightcurveController`
+(following the shared viewer controller, so the open project becomes the
+lightcurve's project) and the shared
+:class:`~seestar_controller.analysis.fold.PeriodController` bound to it —
+both marshalling worker-thread results via :func:`invoke_on_main`. The
+other pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -138,6 +146,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from seestar_controller.analysis import LightcurveController, PeriodController
 from seestar_controller.astrometry import SolveController
 from seestar_controller.enhance import EditorController, ViewerController
 from seestar_controller.gaia import CrossmatchController
@@ -271,6 +280,17 @@ class SeestarQtApplication(QApplication):
         self.run_controller = RunController(
             picker_controller=self.picker_controller, invoke_on_main=invoke_on_main
         )
+        # Lightcurve page (pyside6-migration ticket 06): the shared pure-layer
+        # analysis controllers, both marshalling worker-thread results onto
+        # the Qt main thread via invoke_on_main — the lightcurve controller
+        # follows the shared viewer controller (the open project becomes the
+        # lightcurve's project), the period controller is bound to it.
+        self.lightcurve_controller = LightcurveController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
+        self.period_controller = PeriodController(
+            self.lightcurve_controller, invoke_on_main=invoke_on_main
+        )
         self.settings_controller.add_listener(self._on_settings_changed)
 
     def _on_settings_changed(self, values: dict[str, str]) -> None:
@@ -306,6 +326,8 @@ class SeestarWindow(QMainWindow):
         picker_controller: PickController | None = None,
         suggest_controller: SuggestionController | None = None,
         run_controller: RunController | None = None,
+        lightcurve_controller: LightcurveController | None = None,
+        period_controller: PeriodController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -352,6 +374,16 @@ class SeestarWindow(QMainWindow):
         )
         self._run_controller = (
             run_controller if run_controller is not None else app.run_controller
+        )
+        self._lightcurve_controller = (
+            lightcurve_controller
+            if lightcurve_controller is not None
+            else app.lightcurve_controller
+        )
+        self._period_controller = (
+            period_controller
+            if period_controller is not None
+            else app.period_controller
         )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
@@ -418,6 +450,8 @@ class SeestarWindow(QMainWindow):
                 picker_controller=self._picker_controller,
                 suggest_controller=self._suggest_controller,
                 run_controller=self._run_controller,
+                lightcurve_controller=self._lightcurve_controller,
+                period_controller=self._period_controller,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -569,6 +603,18 @@ class SeestarWindow(QMainWindow):
         """The shared run + results controller (drives the Photometry page's
         results panel)."""
         return self._run_controller
+
+    @property
+    def lightcurve_controller(self) -> LightcurveController:
+        """The shared lightcurve controller (drives the Lightcurve page's
+        plot + table)."""
+        return self._lightcurve_controller
+
+    @property
+    def period_controller(self) -> PeriodController:
+        """The shared period controller (drives the Lightcurve page's
+        period-analysis panel)."""
+        return self._period_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

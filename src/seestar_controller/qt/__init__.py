@@ -37,7 +37,11 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   the standalone Astrometry page — the ticket-03 solve panel plus the
   annotated-image canvas with the WCS overlay — driven by the pure
   :mod:`seestar_controller.astrometry` solve controller following the shared
-  viewer controller). These modules import
+  viewer controller), and :mod:`.lightcurve_view` + :mod:`.period_view`
+  (pyside6-migration ticket 06: the Lightcurve page — the matplotlib
+  mag-vs-JD plot + per-frame table with outlier flagging and the
+  periodogram/folded-lightcurve panel — driven by the pure
+  :mod:`seestar_controller.analysis` controllers). These modules import
   ``PySide6`` at module top — they are re-exported here **lazily** (PEP 562
   ``__getattr__``), so ``import seestar_controller.qt`` never imports Qt and
   the CLI works without the ``gui`` extra.
@@ -73,6 +77,13 @@ _WIDGET_EXPORTS = {
     "ImageCanvas": "viewer",
     "ImageViewer": "viewer",
     "EntryListWidget": "viewer",
+    "AnalysisPlotCanvas": "lightcurve_view",
+    "LightcurveCanvas": "lightcurve_view",
+    "LightcurvePage": "lightcurve_view",
+    "LightcurveView": "lightcurve_view",
+    "FoldedCanvas": "period_view",
+    "PeriodView": "period_view",
+    "PeriodogramCanvas": "period_view",
     "NotificationLogDialog": "notification_log",
     "ObserveView": "observe_view",
     "PhotometryPage": "photometry_view",
@@ -100,18 +111,25 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "AnalysisPlotCanvas",
     "AnnotatedImageView",
     "AstrometryPage",
     "ConnectionPanel",
     "EnhanceEditor",
     "EnhancePage",
     "EntryListWidget",
+    "FoldedCanvas",
     "ImageCanvas",
     "ImageViewer",
+    "LightcurveCanvas",
+    "LightcurvePage",
+    "LightcurveView",
     "MagPlotCanvas",
     "NotificationLogDialog",
     "NotificationToasts",
     "ObserveView",
+    "PeriodView",
+    "PeriodogramCanvas",
     "PhotometryPage",
     "PickCanvas",
     "PlaceholderView",
