@@ -57,6 +57,17 @@ firmware does at view start). A method listed in
 :attr:`MockScope.rpc_fail_codes` is answered with the forced reply code
 instead of being served (error-path test knob).
 
+The physical telemetry is served the same way in every dialect
+(scope-telemetry ticket 01): ``get_device_state`` with
+``{"keys": ["pi_status", "balance_sensor"]}`` returns the SoC temp / battery
+/ charging block and the IMU data block (``data.angle`` = tilt), and
+``get_control_value {"name": "temperature"}`` returns the camera sensor
+temp; the test knobs :meth:`MockScope.set_pi_status`,
+:meth:`MockScope.set_sensor_temperature` and
+:meth:`MockScope.set_balance_angle` update the state and push the matching
+sparse-delta events (``PiStatus`` with only the changed members,
+``Temperature``, ``BalanceSensor``) exactly like the firmware does.
+
 Two firmware dialects are emulated (live-probed against the Seestar S50,
 station mode, fw 9.75, 2026-11-20 — see :mod:`.compat`); the ``firmware=``
 knob selects one: ``"legacy"`` (default; the fw 9.75 names answer code
@@ -137,6 +148,26 @@ HEATER_OUTPUT = "heater"
 HEATER_ENABLE_SETTING = "heater_enable"
 #: Reply code for a malformed output/setting request.
 INVALID_PARAM_CODE = 102
+
+#: RPCs of the physical telemetry (scope-telemetry ticket 01) — unchanged
+#: across the firmware dialects, so served in every mode (like the
+#: output/settings RPCs above); spelled out here so this module stays
+#: import-cycle free.
+#: ``get_device_state`` with ``{"keys": [...]}`` — ``["pi_status"]`` -> the
+#: SoC temp / battery / charging block, ``["balance_sensor"]`` -> the IMU
+#: data block (``data.angle`` = tilt).
+GET_DEVICE_STATE_METHOD = "get_device_state"
+#: ``get_control_value`` with ``{"name": "temperature"}`` -> the camera
+#: (imager) sensor temperature.
+GET_CONTROL_VALUE_METHOD = "get_control_value"
+#: The camera control carrying the imager sensor temperature.
+SENSOR_TEMPERATURE_CONTROL = "temperature"
+#: Pushed sparse-delta event with the changed ``pi_status`` members.
+PI_STATUS_EVENT = "PiStatus"
+#: Pushed event with the camera sensor temperature (``value``).
+TEMPERATURE_EVENT = "Temperature"
+#: Pushed event with the balance/IMU ``data`` block.
+BALANCE_SENSOR_EVENT = "BalanceSensor"
 
 #: RPCs of the internal motorized filter wheel — unchanged across the
 #: firmware dialects, so served in every mode (like the output/settings
@@ -488,6 +519,31 @@ class MockScope:
         #: for error paths, checked first in handle_scope_command)
         self.rpc_fail_codes: dict[str, int] = {}
 
+        # -- physical telemetry (get_device_state / get_control_value / events)
+        self._telemetry_lock = threading.Lock()
+        #: the ``pi_status`` block served by ``get_device_state
+        #: keys:["pi_status"]`` — SoC temp, battery %, battery temp,
+        #: charging state (live-probed field set)
+        self._pi_status: dict[str, Any] = {
+            "temp": 42.5,
+            "battery_capacity": 88,
+            "battery_temp": 23,
+            "charger_status": "Discharging",
+            "charge_online": False,
+            "is_typec_connected": False,
+            "is_overtemp": False,
+            "battery_overtemp": False,
+            "battery_temp_type": "normal",
+        }
+        #: the balance/IMU sensor block served by ``get_device_state
+        #: keys:["balance_sensor"]`` (``data.angle`` = tilt in degrees)
+        self._balance_sensor: dict[str, Any] = {
+            "data": {"x": 0.02, "y": -0.01, "z": 9.81, "direction": "level", "angle": 1.5}
+        }
+        #: the camera (imager) sensor temperature served by
+        #: ``get_control_value {"name": "temperature"}``
+        self._sensor_temp = 31.5
+
         # -- internal filter wheel ---------------------------------------------
         self._wheel_lock = threading.Lock()
         #: current wheel slot (0 dark, 1 IRCUT, 2 LP); while a move runs,
@@ -681,12 +737,6 @@ class MockScope:
     def canned_result(self, method: str, params: Mapping[str, Any]) -> Any:
         """Canned results for well-known methods; echo otherwise."""
         canned = {
-            "get_device_state": {
-                "mode": "idle",
-                "fw_version": "9.75",
-                "battery_capacity": 88,
-                "is_verified": True,
-            },
             "scope_get_equ_coord": {"ra": 17.093056, "dec": 34.349722},
             "get_view_state": {"state": "Idle", "mode": "star"},
         }
@@ -724,6 +774,112 @@ class MockScope:
         self.view_target_name = name
         with self._scope_state_lock:
             self._scope_state["target_name"] = name
+
+    # -- physical telemetry knobs (scope-telemetry ticket 01) -------------------
+
+    @property
+    def pi_status(self) -> dict[str, Any]:
+        """A copy of the ``pi_status`` block served by ``get_device_state``."""
+        with self._telemetry_lock:
+            return dict(self._pi_status)
+
+    @property
+    def sensor_temperature(self) -> float:
+        """The camera sensor temperature served by ``get_control_value``."""
+        with self._telemetry_lock:
+            return self._sensor_temp
+
+    @property
+    def balance_angle(self) -> float:
+        """The tilt angle served in ``balance_sensor.data.angle``."""
+        with self._telemetry_lock:
+            return float(self._balance_sensor["data"]["angle"])
+
+    def set_pi_status(self, **changes: Any) -> None:
+        """Test knob: update the ``pi_status`` block and push a sparse
+        ``PiStatus`` delta event carrying only the changed members (the
+        firmware emits ``temp`` when it moves > 1 °C, etc.)."""
+        with self._telemetry_lock:
+            self._pi_status.update(changes)
+            delta = dict(changes)
+        if delta:
+            self.push_event({"Event": PI_STATUS_EVENT, **delta})
+
+    def set_sensor_temperature(self, value: float) -> None:
+        """Test knob: set the camera sensor temperature and push the
+        ``Temperature`` event (``{"Event": "Temperature", "value": …}``,
+        re-broadcast from the guider like the real firmware)."""
+        with self._telemetry_lock:
+            self._sensor_temp = float(value)
+        self.push_event({"Event": TEMPERATURE_EVENT, "value": float(value)})
+
+    def set_balance_angle(self, angle: float) -> None:
+        """Test knob: set the tilt angle and push the ``BalanceSensor``
+        event with the full IMU ``data`` block."""
+        with self._telemetry_lock:
+            self._balance_sensor["data"]["angle"] = float(angle)
+            data = dict(self._balance_sensor["data"])
+        self.push_event({"Event": BALANCE_SENSOR_EVENT, "data": data})
+
+    def _handle_get_device_state(
+        self, params: Mapping[str, Any]
+    ) -> tuple[bool, Any, int]:
+        """``get_device_state``: with ``{"keys": [...]}`` (or positional
+        ``["pi_status", …]``) the result carries exactly the requested
+        blocks — ``"pi_status"`` (SoC temp / battery / charging),
+        ``"balance_sensor"`` (IMU data incl. ``data.angle``),
+        ``"compass_sensor"``; unknown keys are ignored. Without keys the
+        legacy info dict (``mode`` / ``fw_version`` / ``battery_capacity`` /
+        ``is_verified``) plus the telemetry blocks is served."""
+        keys = params.get("keys") if isinstance(params, Mapping) else None
+        if keys is None and isinstance(params.get("args"), (list, tuple)):
+            keys = params["args"]  # positional keys list also accepted
+        if not keys:
+            with self._telemetry_lock:
+                return (
+                    True,
+                    {
+                        "mode": "idle",
+                        "fw_version": "9.75",
+                        "battery_capacity": self._pi_status["battery_capacity"],
+                        "is_verified": True,
+                        "pi_status": dict(self._pi_status),
+                        "balance_sensor": copy.deepcopy(self._balance_sensor),
+                    },
+                    0,
+                )
+        result: dict[str, Any] = {}
+        with self._telemetry_lock:
+            for key in keys:
+                if key == "pi_status":
+                    result["pi_status"] = dict(self._pi_status)
+                elif key == "balance_sensor":
+                    result["balance_sensor"] = copy.deepcopy(self._balance_sensor)
+                elif key == "compass_sensor":
+                    result["compass_sensor"] = {
+                        "data": {"direction": "N", "angle": 0.0}
+                    }
+                # unknown keys are ignored (like the firmware)
+        return True, result, 0
+
+    def _handle_get_control_value(
+        self, params: Mapping[str, Any]
+    ) -> tuple[bool, Any, int]:
+        """``get_control_value``: ``{"name": "temperature"}`` (or positional
+        ``["temperature"]``) -> ``{"name": "temperature", "type": "number",
+        "value": <camera sensor temp>}``; an unknown control name -> 102."""
+        name = params.get("name") if isinstance(params, Mapping) else None
+        if name is None:
+            args = params.get("args")
+            if isinstance(args, (list, tuple)) and args:
+                name = args[0]
+        if name is None:
+            return True, {"error": "expected a control name"}, INVALID_PARAM_CODE
+        if name != SENSOR_TEMPERATURE_CONTROL:
+            return True, {"error": f"unknown control {name!r}"}, INVALID_PARAM_CODE
+        with self._telemetry_lock:
+            value = self._sensor_temp
+        return True, {"name": name, "type": "number", "value": value}, 0
 
     def begin_goto(self, ra: float, dec: float, name: str | None = None) -> None:
         """Start a simulated slew to (ra, dec).
@@ -1521,8 +1677,10 @@ class MockScope:
         ``set_setting`` / ``get_setting``) and the filter-wheel / view /
         plan RPCs (``set_wheel_position`` / ``get_wheel_position`` /
         ``get_wheel_slot_name`` / ``iscope_start_view`` / ``set_view_plan``)
-        are unchanged across dialects and served in every mode; a method
-        listed in :attr:`rpc_fail_codes` is answered with the forced code
+        are unchanged across dialects and served in every mode; so are the
+        telemetry RPCs (``get_device_state`` / ``get_control_value``,
+        scope-telemetry ticket 01); a method listed in
+        :attr:`rpc_fail_codes` is answered with the forced code
         instead of being served (error-path test knob).
         """
         if method in self.rpc_fail_codes:
@@ -1561,6 +1719,12 @@ class MockScope:
             return self._handle_set_setting(params)
         if method == GET_SETTING_METHOD:
             return self._handle_get_setting(params)
+
+        # -- physical telemetry (all dialects) ---------------------------------
+        if method == GET_DEVICE_STATE_METHOD:
+            return self._handle_get_device_state(params)
+        if method == GET_CONTROL_VALUE_METHOD:
+            return self._handle_get_control_value(params)
 
         # -- internal filter wheel + view/plan start (all dialects) ------------
         if method == SET_WHEEL_POSITION_METHOD:

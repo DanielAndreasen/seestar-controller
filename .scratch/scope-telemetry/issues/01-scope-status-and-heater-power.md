@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] `link/device.py`: telemetry accessors on `Device`/`DeviceState` (pi_status poll + `PiStatus`/`Temperature`/`BalanceSensor` events via `on_event`); `set_dew_heater_power(0-100)`
-- [ ] `link/mock_scope.py`: mock `pi_status`, `get_control_value`, events, heater value round-trip
-- [ ] Observe tab UI: status area (SoC temp, sensor temp, battery %, battery temp, tilt) + heater power slider
-- [ ] Tests: mock round-trips, event merge, disconnected gating; full suite green; ty/ruff clean
+- [x] `link/device.py`: telemetry accessors on `Device`/`DeviceState` (pi_status poll + `PiStatus`/`Temperature`/`BalanceSensor` events via `on_event`); `set_dew_heater_power(0-100)`
+- [x] `link/mock_scope.py`: mock `pi_status`, `get_control_value`, events, heater value round-trip
+- [x] Observe tab UI: status area (SoC temp, sensor temp, battery %, battery temp, tilt) + heater power slider
+- [x] Tests: mock round-trips, event merge, disconnected gating; full suite green; ty/ruff clean

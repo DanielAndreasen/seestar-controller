@@ -68,6 +68,22 @@ only place allowed to): it is never imported by the pure layer
   shown next to it. The toggle is idle-only (spec rule R22f): disabled while
   disconnected / offline / busy, and the facade's :class:`NotIdleError` /
   wheel RPC errors (203/318/204/107) revert the switch and go to the toast.
+- **Scope status area + dew-heater power slider** (scope-telemetry ticket
+  01) — a "Scope status" group under the LP filter row showing what the
+  firmware reports: SoC temp, camera sensor temp, battery %, battery temp,
+  charging state and tilt angle. The values come from a
+  :meth:`~seestar_controller.link.device.Device.telemetry` poll (run on a
+  worker thread, re-armed by a timer while connected) merged with the pushed
+  ``PiStatus`` / ``Temperature`` / ``BalanceSensor`` delta events (via
+  :meth:`~seestar_controller.link.device.Device.on_telemetry`, marshalled
+  back through :meth:`_marshal`). Right below the dew-heater on/off switch
+  sits a **power slider** (0-100 % duty) issuing
+  :meth:`~seestar_controller.link.device.Device.set_dew_heater_power`
+  (``pi_output_set2 {"heater": {"state": …, "value": …}}``) on a worker
+  thread; the read-back duty is shown next to it and lands on the slider.
+  Both are scope-gated like the night controls (disabled while
+  disconnected / offline), and the telemetry listener is removed from the
+  device on destroy.
 
 The widget re-renders on every
 :class:`~seestar_controller.observing.observe_controller.ObserveViewState`
@@ -96,6 +112,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSlider,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -105,6 +122,7 @@ from PySide6.QtWidgets import (
 from seestar_controller.link.device import (
     HeaterState,
     LpFilterState,
+    ScopeTelemetry,
     plain_rpc_message,
     plain_wheel_rpc_message,
 )
@@ -167,6 +185,59 @@ LP_UNKNOWN_TEXT = "—"
 
 #: LP filter status text while a switch RPC is in flight.
 LP_PENDING_TEXT = "…"
+
+#: Telemetry poll interval (milliseconds) while connected — the firmware
+#: pushes ``PiStatus`` / ``Temperature`` / ``BalanceSensor`` delta events, the
+#: timer re-polls the rest (scope-telemetry ticket 01).
+TELEMETRY_POLL_INTERVAL_MS = 5000
+
+#: Tooltip of the dew-heater power slider in connected mode
+#: (scope-telemetry ticket 01): the slider issues ``pi_output_set2
+#: {"heater": {"state": …, "value": <0-100>}}`` through the device facade.
+HEATER_POWER_TOOLTIP = (
+    "Set the dew-heater power level (duty %, 0-100) — pi_output_set2 "
+    "{'heater': {'state': …, 'value': <0-100>}}; 0 % switches the heater off"
+)
+
+#: Title of the "Scope status" group on the Observe tab (scope-telemetry
+#: ticket 01).
+SCOPE_STATUS_TITLE = "Scope status"
+
+#: Value text while a telemetry field is unknown / scope disconnected.
+UNKNOWN_TEXT = "—"
+
+#: Value text while a telemetry poll is in flight.
+PENDING_TEXT = "…"
+
+
+def _fmt_temp(value: float | None) -> str:
+    """Format a temperature in °C for the status area ("—" when unknown)."""
+    return f"{value:.1f} °C" if value is not None else UNKNOWN_TEXT
+
+
+def _fmt_percent(value: float | None) -> str:
+    """Format a battery charge / duty in % ("—" when unknown)."""
+    return f"{value:g} %" if value is not None else UNKNOWN_TEXT
+
+
+def _fmt_angle(value: float | None) -> str:
+    """Format the tilt angle in degrees ("—" when unknown)."""
+    return f"{value:g}°" if value is not None else UNKNOWN_TEXT
+
+
+def _charging_text(telemetry: ScopeTelemetry | None) -> str:
+    """The charging-state text from the telemetry ("—" when unknown)."""
+    if telemetry is None:
+        return UNKNOWN_TEXT
+    if telemetry.charger_status is not None:
+        text = telemetry.charger_status
+    elif telemetry.charge_online is not None:
+        text = "Charging" if telemetry.charge_online else "Discharging"
+    else:
+        return UNKNOWN_TEXT
+    if telemetry.is_typec_connected:
+        text += " (USB-C)"
+    return text
 
 #: The toast callable signature: ``show_toast(title: str) -> None`` (same as
 #: :data:`seestar_controller.qt.enhance_view.ShowToast` — duplicated here to
@@ -303,6 +374,29 @@ class ObserveView(QWidget):
         self._lp_pending = False
         self._lp_fetched = False
         self._lp_updating = False
+        #: scope-telemetry ticket 01: the last merged
+        #: :class:`~seestar_controller.link.device.ScopeTelemetry` (None
+        #: until polled / until a push event arrives), whether a telemetry
+        #: poll is in flight on a worker thread, whether the current
+        #: connection's telemetry was already fetched, and the device the
+        #: push-event listener is registered on (None while disconnected)
+        self._telemetry: ScopeTelemetry | None = None
+        self._telemetry_pending = False
+        self._telemetry_fetched = False
+        self._telemetry_device: Any | None = None
+        #: dew-heater power slider state (scope-telemetry ticket 01): the
+        #: last known duty % (None until read back), whether a power RPC is
+        #: in flight, a re-entrancy guard for programmatic slider updates,
+        #: and whether the user is currently dragging the slider
+        self._heater_power: float | None = None
+        self._heater_power_pending = False
+        self._heater_power_updating = False
+        self._heater_power_dragging = False
+        #: telemetry poll timer — runs while connected (and not offline
+        #: gated); each tick re-polls on a worker thread
+        self._telemetry_timer = QTimer(self)
+        self._telemetry_timer.setInterval(TELEMETRY_POLL_INTERVAL_MS)
+        self._telemetry_timer.timeout.connect(self._on_telemetry_poll_tick)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -419,6 +513,47 @@ class ObserveView(QWidget):
         lp_row.addWidget(self._lp_status)
         lp_row.addStretch(1)
         left_layout.addLayout(lp_row)
+
+        # dew-heater power slider (scope-telemetry ticket 01): right below
+        # the on/off switch — the slider sends pi_output_set2
+        # {"heater": {"state": …, "value": <0-100>}} through the device
+        # facade (on a worker thread — the RPC blocks on the reply); a drag
+        # only commits on release, so the RPC is not spammed mid-drag
+        power_row = QHBoxLayout()
+        power_row.addWidget(QLabel("Power"))
+        self._heater_power_slider = QSlider(Qt.Orientation.Horizontal)
+        self._heater_power_slider.setRange(0, 100)
+        self._heater_power_slider.setToolTip(HEATER_POWER_TOOLTIP)
+        self._heater_power_slider.valueChanged.connect(self._on_heater_power_changed)
+        self._heater_power_slider.sliderPressed.connect(self._on_heater_power_pressed)
+        self._heater_power_slider.sliderReleased.connect(self._on_heater_power_released)
+        power_row.addWidget(self._heater_power_slider, stretch=1)
+        self._heater_power_value = QLabel(UNKNOWN_TEXT)
+        self._heater_power_value.setStyleSheet("color: #9a9996;")
+        power_row.addWidget(self._heater_power_value)
+        left_layout.addLayout(power_row)
+
+        # "Scope status" area (scope-telemetry ticket 01): what the firmware
+        # reports — SoC temp, camera sensor temp, battery %, battery temp,
+        # charging state, tilt angle — polled on a timer (worker thread) and
+        # updated live from the PiStatus / Temperature / BalanceSensor push
+        # events merged by the facade
+        status_group = QGroupBox(SCOPE_STATUS_TITLE)
+        status_form = QFormLayout(status_group)
+        self._soc_temp_value = QLabel(UNKNOWN_TEXT)
+        self._sensor_temp_value = QLabel(UNKNOWN_TEXT)
+        self._battery_value = QLabel(UNKNOWN_TEXT)
+        self._battery_temp_value = QLabel(UNKNOWN_TEXT)
+        self._charging_value = QLabel(UNKNOWN_TEXT)
+        self._tilt_value = QLabel(UNKNOWN_TEXT)
+        status_form.addRow("SoC temp", self._soc_temp_value)
+        status_form.addRow("Sensor temp", self._sensor_temp_value)
+        status_form.addRow("Battery", self._battery_value)
+        status_form.addRow("Battery temp", self._battery_temp_value)
+        status_form.addRow("Charging", self._charging_value)
+        status_form.addRow("Tilt", self._tilt_value)
+        left_layout.addWidget(status_group)
+        self._scope_status_group = status_group
 
         self._status_label = QLabel("")
         self._status_label.setWordWrap(True)
@@ -589,6 +724,39 @@ class ObserveView(QWidget):
         return self._lp_state
 
     @property
+    def heater_power_slider(self) -> QSlider:
+        """The dew-heater power slider (0-100 % duty, scope-telemetry
+        ticket 01)."""
+        return self._heater_power_slider
+
+    @property
+    def heater_power_value_label(self) -> QLabel:
+        """The dew-heater power value label next to the slider ("—"/"60 %")."""
+        return self._heater_power_value
+
+    @property
+    def scope_status_group(self) -> QGroupBox:
+        """The "Scope status" group box (scope-telemetry ticket 01)."""
+        return self._scope_status_group
+
+    @property
+    def telemetry(self) -> ScopeTelemetry | None:
+        """The last merged telemetry snapshot (None until polled / until a
+        push event arrives)."""
+        return self._telemetry
+
+    def scope_status_rows(self) -> dict[str, str]:
+        """The current Scope-status row values (test helper)."""
+        return {
+            "soc_temp": self._soc_temp_value.text(),
+            "sensor_temp": self._sensor_temp_value.text(),
+            "battery": self._battery_value.text(),
+            "battery_temp": self._battery_temp_value.text(),
+            "charging": self._charging_value.text(),
+            "tilt": self._tilt_value.text(),
+        }
+
+    @property
     def preview_label(self) -> QLabel:
         return self._preview_label
 
@@ -726,6 +894,34 @@ class ObserveView(QWidget):
             self._lp_fetched = True
             self._fetch_lp_state()
 
+        # scope status + dew-heater power (scope-telemetry ticket 01):
+        # scope-gated like the night controls; while connected the telemetry
+        # push-event listener is registered on the device and the poll timer
+        # runs — the poll itself goes to a worker thread (the RPCs must not
+        # block the main loop); once per connection the telemetry is fetched
+        self._heater_power_slider.setToolTip(
+            OFFLINE_SCOPE_TOOLTIP if gated else HEATER_POWER_TOOLTIP
+        )
+        self._heater_power_slider.setEnabled(connected and not gated)
+        if not connected:
+            self._telemetry_fetched = False
+            self._telemetry_timer.stop()
+            self._unregister_telemetry_listener()
+            if self._telemetry is not None:
+                self._telemetry = None
+                self._render_telemetry()
+            if self._heater_power is not None:
+                self._heater_power = None
+                self._render_heater_power()
+        elif not gated:
+            self._telemetry_timer.start()
+            self._register_telemetry_listener()
+            if not self._telemetry_fetched and not self._telemetry_pending:
+                self._telemetry_fetched = True
+                self._fetch_telemetry()
+        else:
+            self._telemetry_timer.stop()
+
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and
         # the final frames download.
@@ -775,8 +971,11 @@ class ObserveView(QWidget):
 
     def _on_destroyed(self, *_args: Any) -> None:
         """Teardown: stop observing the controller (the GTK original removed
-        its listener on destroy) — a destroyed widget must not receive
-        further controller notifications."""
+        its listener on destroy) and stop the telemetry poll + remove the
+        telemetry listener from the device — a destroyed widget must not
+        receive further controller/device notifications."""
+        self._telemetry_timer.stop()
+        self._unregister_telemetry_listener()
         self._controller.remove_listener(self._on_state)
 
     def _render_heater(self) -> None:
@@ -826,6 +1025,12 @@ class ObserveView(QWidget):
         self._heater_state = heater
         self._set_heater_switch(heater.state)
         self._render_heater()
+        # scope-telemetry ticket 01: the read-back also carries the duty %
+        # for the power slider
+        if heater.value is not None:
+            self._heater_power = heater.value
+            self._set_heater_power_slider(heater.value)
+            self._render_heater_power()
 
     def _on_heater_toggled(self, on: bool) -> None:
         """The dew-heater switch flipped (user action): run
@@ -871,15 +1076,23 @@ class ObserveView(QWidget):
         self._heater_state = heater
         self._set_heater_switch(heater.state)
         self._render_heater()
+        # scope-telemetry ticket 01: keep the power slider in sync with the
+        # read-back duty (a state-only set keeps the previous duty)
+        if heater.value is not None:
+            self._heater_power = heater.value
+            self._set_heater_power_slider(heater.value)
+            self._render_heater_power()
 
-    def _toast_heater_error(self, error: BaseException | None) -> None:
+    def _toast_heater_error(
+        self, error: BaseException | None, *, action: str = "dew heater switch"
+    ) -> None:
         """A dew-heater RPC error goes to the toast (``show_toast``); without
         a toast presenter it lands on the heater status label."""
         plain = plain_rpc_message(error) if error is not None else None
         text = (
             plain
             if plain is not None
-            else f"dew heater switch failed: {error}"
+            else f"{action} failed: {error}"
         )
         if self._show_toast is not None:
             self._show_toast(text)
@@ -1002,6 +1215,174 @@ class ObserveView(QWidget):
             self._show_toast(text)
         else:
             self._lp_status.setText(text)
+
+    # -- scope status telemetry (scope-telemetry ticket 01) ---------------------------
+
+    def _register_telemetry_listener(self) -> None:
+        """Register the push-event telemetry listener on the connected
+        device (idempotent per device): the facade merges the ``PiStatus`` /
+        ``Temperature`` / ``BalanceSensor`` deltas and calls the handler on
+        the transport reader thread, so it marshals the render back."""
+        device = self._device()
+        if device is None or self._telemetry_device is device:
+            return
+        self._unregister_telemetry_listener()
+        self._telemetry_device = device
+        device.add_telemetry_handler(self._on_device_telemetry)
+
+    def _unregister_telemetry_listener(self) -> None:
+        """Remove the telemetry listener from the device it was registered on
+        (teardown / disconnect — never raises)."""
+        if self._telemetry_device is not None:
+            try:
+                self._telemetry_device.remove_telemetry_handler(self._on_device_telemetry)
+            except Exception:
+                logger.debug("telemetry listener removal failed", exc_info=True)
+            self._telemetry_device = None
+
+    def _on_device_telemetry(self, telemetry: ScopeTelemetry) -> None:
+        """A pushed telemetry event merged by the facade (transport reader
+        thread): marshal the render onto the main thread through
+        :meth:`_marshal` (the try/except RuntimeError guard there covers a
+        widget destroyed meanwhile)."""
+        self._marshal(lambda: self._on_telemetry(telemetry))
+
+    def _on_telemetry_poll_tick(self) -> None:
+        """The poll timer fired while connected: re-poll the telemetry on a
+        worker thread (the RPCs must not block the main loop)."""
+        if self._telemetry_pending:
+            return
+        if self._device() is None:
+            return
+        self._fetch_telemetry()
+
+    def _fetch_telemetry(self) -> None:
+        """Poll the telemetry (``device.telemetry()`` — ``get_device_state``
+        + ``get_control_value``) on a worker thread and marshal the outcome
+        back through :meth:`_marshal`."""
+        device = self._device()
+        if device is None:
+            return
+        self._telemetry_pending = True
+
+        def work() -> None:
+            try:
+                telemetry = device.telemetry()
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - handled on the main thread
+                telemetry = None
+                error = exc
+            self._marshal(lambda: self._on_telemetry_read(telemetry, error))
+
+        threading.Thread(target=work, name="seestar-qt-telemetry-read", daemon=True).start()
+
+    def _on_telemetry_read(
+        self, telemetry: ScopeTelemetry | None, error: BaseException | None
+    ) -> None:
+        """The async telemetry poll landed (main thread): show it; a failure
+        just leaves the last known values."""
+        self._telemetry_pending = False
+        if telemetry is None:
+            if error is not None:
+                logger.debug("telemetry poll failed", exc_info=error)
+            return
+        self._on_telemetry(telemetry)
+
+    def _on_telemetry(self, telemetry: ScopeTelemetry) -> None:
+        """A merged telemetry snapshot landed (main thread): cache + render."""
+        self._telemetry = telemetry
+        self._render_telemetry()
+
+    def _render_telemetry(self) -> None:
+        """The Scope-status rows from the last merged telemetry."""
+        tel = self._telemetry
+        self._soc_temp_value.setText(_fmt_temp(tel.soc_temp if tel else None))
+        self._sensor_temp_value.setText(_fmt_temp(tel.sensor_temp if tel else None))
+        self._battery_value.setText(_fmt_percent(tel.battery_capacity if tel else None))
+        self._battery_temp_value.setText(_fmt_temp(tel.battery_temp if tel else None))
+        self._charging_value.setText(_charging_text(tel))
+        self._tilt_value.setText(_fmt_angle(tel.balance_angle if tel else None))
+
+    # -- dew-heater power slider (scope-telemetry ticket 01) ---------------------------
+
+    def _render_heater_power(self) -> None:
+        """The power value label from the last known duty %."""
+        self._heater_power_value.setText(_fmt_percent(self._heater_power))
+
+    def _set_heater_power_slider(self, value: float) -> None:
+        """Set the power slider programmatically (read-back / revert) without
+        re-triggering the change handler."""
+        self._heater_power_updating = True
+        try:
+            self._heater_power_slider.setValue(round(value))
+        finally:
+            self._heater_power_updating = False
+
+    def _revert_heater_power(self) -> None:
+        """Revert the slider to the last known duty % (RPC failure)."""
+        if self._heater_power is not None:
+            self._set_heater_power_slider(self._heater_power)
+        self._render_heater_power()
+
+    def _on_heater_power_pressed(self) -> None:
+        self._heater_power_dragging = True
+
+    def _on_heater_power_changed(self, value: int) -> None:
+        """The slider moved: always show the value; commit the RPC only for
+        non-drag moves (keyboard / programmatic), a drag commits on release
+        so the scope is not spammed mid-drag."""
+        self._heater_power_value.setText(f"{value} %")
+        if self._heater_power_updating or self._heater_power_dragging:
+            return
+        self._apply_heater_power(value)
+
+    def _on_heater_power_released(self) -> None:
+        self._heater_power_dragging = False
+        if self._heater_power_updating:
+            return
+        self._apply_heater_power(self._heater_power_slider.value())
+
+    def _apply_heater_power(self, value: int) -> None:
+        """Commit a slider value: run ``device.set_dew_heater_power(value)``
+        on a worker thread and marshal the outcome back; on error the slider
+        reverts and the error goes to the toast."""
+        device = self._device()
+        if device is None:
+            # not connected (the gating should have disabled the slider)
+            self._revert_heater_power()
+            return
+        self._heater_power_pending = True
+        self._heater_power_value.setText(PENDING_TEXT)
+
+        def work() -> None:
+            try:
+                heater = device.set_dew_heater_power(value)
+                error: BaseException | None = None
+            except Exception as exc:  # noqa: BLE001 - toasted on the main thread
+                heater = None
+                error = exc
+            self._marshal(lambda: self._on_heater_power_set(value, heater, error))
+
+        threading.Thread(target=work, name="seestar-qt-heater-power", daemon=True).start()
+
+    def _on_heater_power_set(
+        self, requested: int, heater: HeaterState | None, error: BaseException | None
+    ) -> None:
+        """The set_dew_heater_power RPC landed (main thread): apply the
+        read-back state + duty (the on/off switch follows ``state``, the
+        slider ``value``), or revert the slider and toast the error."""
+        self._heater_power_pending = False
+        if heater is None or error is not None:
+            self._revert_heater_power()
+            self._toast_heater_error(error, action="dew heater power")
+            return
+        self._heater_state = heater
+        self._set_heater_switch(heater.state)
+        self._render_heater()
+        if heater.value is not None:
+            self._heater_power = heater.value
+            self._set_heater_power_slider(heater.value)
+        self._render_heater_power()
 
 
     # -- button handlers -----------------------------------------------------------------

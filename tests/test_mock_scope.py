@@ -639,3 +639,115 @@ def test_start_view_and_set_view_plan_accept_lp_filter(transport, mock_scope):
     with pytest.raises(RpcError) as e:
         transport.request("set_view_plan", {"plan_name": "x"})
     assert e.value.reply.code == 107
+
+
+# --- physical telemetry: get_device_state / get_control_value / delta events ------
+# (scope-telemetry ticket 01)
+
+
+def test_get_device_state_keys_select_blocks(transport, mock_scope):
+    """get_device_state {"keys": [...]}: exactly the requested blocks come
+    back — "pi_status" (SoC temp / battery / charging) and "balance_sensor"
+    (IMU data incl. data.angle); unknown keys are ignored; no keys -> the
+    legacy info dict (plus the telemetry blocks)."""
+    result = transport.request(
+        "get_device_state", {"keys": ["pi_status", "balance_sensor"]}
+    )
+    assert mock_scope.last_wire_params["get_device_state"] == {
+        "keys": ["pi_status", "balance_sensor"]
+    }
+    assert result["pi_status"]["temp"] == 42.5
+    assert result["pi_status"]["battery_capacity"] == 88
+    assert result["pi_status"]["battery_temp"] == 23
+    assert result["pi_status"]["charger_status"] == "Discharging"
+    assert result["balance_sensor"]["data"]["angle"] == 1.5
+    assert "fw_version" not in result
+    # a positional keys list is accepted too
+    assert set(transport.request("get_device_state", ["pi_status"])) == {"pi_status"}
+    # unknown keys are ignored
+    assert transport.request("get_device_state", {"keys": ["storage"]}) == {}
+    # no keys: the legacy info dict is still served (now with telemetry blocks)
+    result = transport.request("get_device_state")
+    assert result["fw_version"] == "9.75" and result["mode"] == "idle"
+    assert result["battery_capacity"] == 88 and result["is_verified"] is True
+    assert result["pi_status"]["temp"] == 42.5
+
+
+def test_get_control_value_temperature(transport, mock_scope):
+    """get_control_value {"name": "temperature"} -> the camera sensor temp as
+    {name, type: "number", value}; positional ["temperature"] also accepted;
+    an unknown control name -> 102."""
+    from seestar_controller.link.transport import RpcError
+
+    result = transport.request("get_control_value", {"name": "temperature"})
+    assert mock_scope.last_wire_params["get_control_value"] == {"name": "temperature"}
+    assert result == {"name": "temperature", "type": "number", "value": 31.5}
+    assert transport.request("get_control_value", ["temperature"])["value"] == 31.5
+    with pytest.raises(RpcError) as e:
+        transport.request("get_control_value", {"name": "gain"})
+    assert e.value.reply.code == 102
+    with pytest.raises(RpcError) as e:
+        transport.request("get_control_value", {})
+    assert e.value.reply.code == 102
+
+
+def test_telemetry_setters_push_delta_events(transport, mock_scope):
+    """set_pi_status / set_sensor_temperature / set_balance_angle update the
+    served state and push the matching events — PiStatus carries only the
+    changed members (sparse delta, like the firmware)."""
+    import time
+
+    events: dict[str, list] = {}
+    for name in ("PiStatus", "Temperature", "BalanceSensor"):
+        transport.add_event_handler(
+            name, lambda e, n=name: events.setdefault(n, []).append(dict(e.payload))
+        )
+    mock_scope.set_pi_status(temp=50.0, battery_capacity=70)
+    mock_scope.set_sensor_temperature(35.0)
+    mock_scope.set_balance_angle(4.0)
+    names = ("PiStatus", "Temperature", "BalanceSensor")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and not all(events.get(n) for n in names):
+        time.sleep(0.02)
+    assert all(events.get(n) for n in names), f"missing events: {sorted(events)}"
+    assert events["PiStatus"][-1]["temp"] == 50.0
+    assert events["PiStatus"][-1]["battery_capacity"] == 70
+    assert set(events["PiStatus"][-1]) == {"Event", "Timestamp", "temp", "battery_capacity"}
+    assert events["Temperature"][-1]["value"] == 35.0
+    assert events["BalanceSensor"][-1]["data"]["angle"] == 4.0
+    # the served state reflects the updates
+    assert (
+        transport.request("get_device_state", {"keys": ["pi_status"]})["pi_status"]["temp"]
+        == 50.0
+    )
+    assert transport.request("get_control_value", {"name": "temperature"})["value"] == 35.0
+    balance = transport.request("get_device_state", {"keys": ["balance_sensor"]})
+    assert balance["balance_sensor"]["data"]["angle"] == 4.0
+    assert mock_scope.pi_status["battery_capacity"] == 70
+    assert mock_scope.sensor_temperature == 35.0
+    assert mock_scope.balance_angle == 4.0
+
+
+def test_heater_power_value_round_trip(transport, mock_scope):
+    """pi_output_set2 with a duty value round-trips through pi_output_get2
+    (scope-telemetry ticket 01); a state-only set keeps the duty."""
+    transport.request("pi_output_set2", {"heater": {"state": True, "value": 60}})
+    assert mock_scope.last_wire_params["pi_output_set2"] == {
+        "heater": {"state": True, "value": 60}
+    }
+    read = transport.request("pi_output_get2", "heater")
+    assert read["state"] is True and read["value"] == 60.0 and read["is_pwm"] is True
+    assert read["freq"] == 1000
+    # a state-only set keeps the current duty
+    transport.request("pi_output_set2", {"heater": {"state": False}})
+    read = transport.request("pi_output_get2", "heater")
+    assert read["state"] is False and read["value"] == 60.0
+    # 0 duty with state off is accepted
+    transport.request("pi_output_set2", {"heater": {"state": False, "value": 0}})
+    assert transport.request("pi_output_get2", "heater")["value"] == 0.0
+    # out-of-range duty while ON -> 204 (live-observed on fw 9.75)
+    from seestar_controller.link.transport import RpcError
+
+    with pytest.raises(RpcError) as e:
+        transport.request("pi_output_set2", {"heater": {"state": True, "value": 101}})
+    assert e.value.reply.code == 204

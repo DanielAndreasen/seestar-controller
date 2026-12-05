@@ -30,6 +30,20 @@ operations in GLOSSARY vocabulary:
   ``set_setting {"heater_enable": bool}``) and read back via
   ``pi_output_get2`` with the ``"heater"`` selector into a
   :class:`HeaterState`, reflected on :attr:`DeviceState.heater`;
+- :meth:`Device.set_dew_heater_power` — the dew-heater power level (duty %,
+  0-100): ``pi_output_set2 {"heater": {"state": …, "value": <0-100>}}``
+  with ``state = value > 0`` (the seestar_alp ``dew_heater_power``
+  convention: 0 % = off), read back through :meth:`Device.heater_state`;
+- :meth:`Device.telemetry` / :meth:`Device.pi_status` /
+  :meth:`Device.sensor_temperature` / :meth:`Device.balance_angle` — the
+  Scope's physical telemetry (scope-telemetry ticket 01): ``get_device_state``
+  with ``{"keys": ["pi_status", "balance_sensor"]}`` (SoC temp, battery %,
+  battery temp, charging state, tilt angle) and ``get_control_value`` with
+  ``{"name": "temperature"}`` (camera sensor temp), merged with the pushed
+  ``PiStatus`` / ``Temperature`` / ``BalanceSensor`` delta events — the merge
+  is dispatched to :meth:`Device.add_telemetry_handler` /
+  :meth:`Device.on_telemetry` callbacks and reflected on
+  :attr:`DeviceState.telemetry`;
 - :meth:`Device.set_lp_filter` / :meth:`Device.lp_filter_state` — the
   internal LP (dual-band) filter: ``set_setting {"stack_lenhance":
   bool}`` (wheel slot 2 "LP" / slot 1 "IRCUT"; falls back to
@@ -94,7 +108,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Self
@@ -148,6 +162,32 @@ GET_SETTING_METHOD = "get_setting"
 HEATER_OUTPUT = "heater"
 #: The persistent ``set_setting`` key mirroring the heater on/off state.
 HEATER_ENABLE_SETTING = "heater_enable"
+
+#: RPC reading the Scope's device-state blocks: ``get_device_state`` with
+#: ``{"params": {"keys": [...]}}`` — ``["pi_status"]`` -> the SoC temp /
+#: battery % / battery temp / charging state block, ``["balance_sensor"]``
+#: -> the IMU data block (``data.angle`` = tilt). Unchanged across firmware
+#: dialects.
+GET_DEVICE_STATE_METHOD = "get_device_state"
+#: RPC reading one camera control value: ``get_control_value`` with
+#: ``{"params": {"name": "temperature"}}`` -> ``result.{name, type,
+#: "number", value}`` = the camera (imager) sensor temperature.
+GET_CONTROL_VALUE_METHOD = "get_control_value"
+#: The camera control carrying the imager sensor temperature.
+SENSOR_TEMPERATURE_CONTROL = "temperature"
+#: Pushed sparse-delta event with the ``pi_status`` members that changed
+#: (``temp`` / ``battery_capacity`` / ``battery_temp`` / ``charger_status`` /
+#: ``charge_online`` / ``is_typec_connected`` / ``is_overtemp`` — only the
+#: changed ones are present).
+PI_STATUS_EVENT = "PiStatus"
+#: Pushed event with the camera sensor temperature: ``{"Event":
+#: "Temperature", "value": <float °C>}`` (re-broadcast from the guider
+#: :4400 to every :4700 client).
+TEMPERATURE_EVENT = "Temperature"
+#: Pushed event with the balance/IMU data block (``data.angle`` = tilt):
+#: ``{"Event": "BalanceSensor", "data": {"x", "y", "z", "direction",
+#: "angle"}}``.
+BALANCE_SENSOR_EVENT = "BalanceSensor"
 
 #: RPC moving the internal filter wheel to a slot; POSITIONAL params
 #: ``[slot]`` (0 = dark, 1 = IRCUT, 2 = LP). The reply only means the move
@@ -305,8 +345,8 @@ class HeaterState:
     ``result.value``), ``is_pwm`` / ``freq`` the PWM flags
     (``result.is_pwm`` / ``result.freq``) — the last three are None when the
     read-back did not carry them (the ``get_setting`` fallback only knows
-    the on/off bit). The power *level* is carried for read-back only;
-    setting it is the scope-telemetry ticket's job, not this facade's.
+    the on/off bit). The power *level* is set via
+    :meth:`Device.set_dew_heater_power` and carried here for read-back.
     """
 
     state: bool
@@ -379,6 +419,106 @@ class LpFilterState:
 
 
 @dataclass(frozen=True)
+class ScopeTelemetry:
+    """The Scope's physical telemetry, as the firmware reports it
+    (scope-telemetry ticket 01; research:
+    ``.scratch/telemetry-research/findings.md``).
+
+    Every field is optional — ``None`` means "not reported yet": the pushed
+    ``PiStatus`` event carries only the members that changed (a sparse
+    delta), so a delta is merged into the cached telemetry with
+    :meth:`merged` instead of replacing it.
+
+    - ``soc_temp`` — the SoC (main CPU) temperature in °C (``pi_status.temp``);
+    - ``battery_capacity`` — the battery charge in % (``pi_status.battery_capacity``);
+    - ``battery_temp`` — the battery temperature in °C (``pi_status.battery_temp``);
+    - ``charger_status`` — the charger state string (``pi_status.charger_status``,
+      e.g. "Charging" / "Discharging" / "Full");
+    - ``charge_online`` / ``is_typec_connected`` — bool flags of the same block;
+    - ``is_overtemp`` — the SoC over-temperature flag;
+    - ``sensor_temp`` — the camera (imager) sensor temperature in °C
+      (``get_control_value {"name": "temperature"}`` / the ``Temperature``
+      event's ``value``);
+    - ``balance_angle`` — the balance/IMU tilt angle in degrees
+      (``balance_sensor.data.angle`` / the ``BalanceSensor`` event).
+
+    The firmware exposes NO ambient temperature, humidity, dew point or fan
+    speed (grep-verified against the fw 9.31/9.75 spec and the APK dump) —
+    those would be external weather sensors, not scope telemetry.
+    """
+
+    soc_temp: float | None = None
+    battery_capacity: float | None = None
+    battery_temp: float | None = None
+    charger_status: str | None = None
+    charge_online: bool | None = None
+    is_typec_connected: bool | None = None
+    is_overtemp: bool | None = None
+    sensor_temp: float | None = None
+    balance_angle: float | None = None
+
+    def merged(self, delta: ScopeTelemetry) -> ScopeTelemetry:
+        """A new :class:`ScopeTelemetry` with every known (non-None) field
+        of ``delta`` overriding this one — push events carry only the
+        changed members, so unknown fields keep their last value."""
+        return ScopeTelemetry(
+            **{
+                field.name: (
+                    getattr(delta, field.name)
+                    if getattr(delta, field.name) is not None
+                    else getattr(self, field.name)
+                )
+                for field in fields(self)
+            }
+        )
+
+
+def _telemetry_from_pi_status(payload: Mapping[str, Any]) -> ScopeTelemetry:
+    """Parse a ``pi_status`` block (``get_device_state`` result) or a sparse
+    ``PiStatus`` event delta into a telemetry delta."""
+    charger_status = payload.get("charger_status")
+    return ScopeTelemetry(
+        soc_temp=_opt_float(payload.get("temp")),
+        battery_capacity=_opt_float(payload.get("battery_capacity")),
+        battery_temp=_opt_float(payload.get("battery_temp")),
+        charger_status=(
+            str(charger_status) if charger_status is not None else None
+        ),
+        charge_online=_opt_bool(payload.get("charge_online")),
+        is_typec_connected=_opt_bool(payload.get("is_typec_connected")),
+        is_overtemp=_opt_bool(payload.get("is_overtemp")),
+    )
+
+
+def _telemetry_from_temperature_event(payload: Mapping[str, Any]) -> ScopeTelemetry:
+    """Parse a ``Temperature`` event (``{"Event": "Temperature", "value":
+    <float °C>}``) into a telemetry delta."""
+    return ScopeTelemetry(sensor_temp=_opt_float(payload.get("value")))
+
+
+def _telemetry_from_balance(payload: Mapping[str, Any]) -> ScopeTelemetry:
+    """Parse a ``BalanceSensor`` event / ``balance_sensor`` block (the IMU
+    ``data`` mapping with ``angle`` = tilt in degrees) into a delta."""
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        data = payload  # some builds carry the members at the top level
+    return ScopeTelemetry(balance_angle=_opt_float(data.get("angle")))
+
+
+def _telemetry_from_device_state(result: Mapping[str, Any]) -> ScopeTelemetry:
+    """Parse a ``get_device_state`` result carrying ``pi_status`` and/or
+    ``balance_sensor`` blocks into a telemetry delta."""
+    delta = ScopeTelemetry()
+    pi = result.get("pi_status")
+    if isinstance(pi, Mapping):
+        delta = delta.merged(_telemetry_from_pi_status(pi))
+    balance = result.get("balance_sensor")
+    if isinstance(balance, Mapping):
+        delta = delta.merged(_telemetry_from_balance(balance))
+    return delta
+
+
+@dataclass(frozen=True)
 class DeviceState:
     """A snapshot of the Scope's device state.
 
@@ -396,6 +536,13 @@ class DeviceState:
     back via :meth:`Device.lp_filter_state` / :meth:`Device.set_lp_filter`
     (None while unknown/moving — plain :meth:`Device.state` polls do not
     issue the extra wheel RPC; the last known values are kept across polls).
+    ``telemetry`` is the last known physical telemetry
+    (:class:`ScopeTelemetry` — SoC temp, battery, sensor temp, tilt angle),
+    or None until it was polled via :meth:`Device.telemetry` /
+    :meth:`Device.pi_status` or received as a pushed ``PiStatus`` /
+    ``Temperature`` / ``BalanceSensor`` event (plain :meth:`Device.state`
+    polls do not issue the extra telemetry RPCs; the last known values are
+    kept across polls).
     """
 
     mode: str
@@ -405,6 +552,7 @@ class DeviceState:
     heater: HeaterState | None = None
     lp_filter: bool | None = None
     wheel_position: int | None = None
+    telemetry: ScopeTelemetry | None = None
 
     @property
     def ra(self) -> float | None:
@@ -624,9 +772,21 @@ class Device:
         self._last_goto: tuple[float, float, str | None] | None = None
         #: StackingProgress handler -> registered raw Stack event wrapper
         self._progress_handlers: dict[Callable[[StackingProgress], None], EventHandler] = {}
+        #: merged telemetry cache (polls + pushed delta events), guarded by
+        #: _state_lock together with _last_state
+        self._telemetry: ScopeTelemetry | None = None
+        #: telemetry handler -> itself (keyed, dispatched from _merge_telemetry)
+        self._telemetry_handlers: dict[Callable[[ScopeTelemetry], None], None] = {}
         # Translate the final Stack event (state "idle") into the unified
         # "stack_finished" lifecycle event, dispatched through the transport.
         transport.add_event_handler(STACK_EVENT, self._on_stack_event)
+        # Telemetry push events (scope-telemetry ticket 01): merge the sparse
+        # deltas into the cached telemetry (and _last_state) and dispatch the
+        # merged snapshot to the registered telemetry handlers. Registered on
+        # the transport, so the subscriptions survive a reconnect.
+        transport.add_event_handler(PI_STATUS_EVENT, self._on_pi_status_event)
+        transport.add_event_handler(TEMPERATURE_EVENT, self._on_temperature_event)
+        transport.add_event_handler(BALANCE_SENSOR_EVENT, self._on_balance_event)
 
     def _on_stack_event(self, event: Event) -> None:
         if str(event.payload.get("state", "")) == STACK_STATE_IDLE:
@@ -638,6 +798,121 @@ class Device:
                     "frames": int(event.payload.get("frames", 0) or 0),
                 },
             )
+
+    # -- telemetry (scope-telemetry ticket 01) -----------------------------------
+
+    def _merge_telemetry(self, delta: ScopeTelemetry) -> ScopeTelemetry:
+        """Merge a telemetry delta (a poll result or a pushed event's parsed
+        members) into the cached telemetry, fold it into the last state
+        snapshot (:attr:`last_state` / ``state().telemetry``), and dispatch
+        the merged snapshot to the registered telemetry handlers (outside
+        the lock, so a handler may call back into the facade)."""
+        with self._state_lock:
+            merged = (
+                self._telemetry.merged(delta) if self._telemetry is not None else delta
+            )
+            self._telemetry = merged
+            if self._last_state is not None:
+                self._last_state = replace(self._last_state, telemetry=merged)
+            handlers = list(self._telemetry_handlers)
+        for handler in handlers:
+            handler(merged)
+        return merged
+
+    def _on_pi_status_event(self, event: Event) -> None:
+        self._merge_telemetry(_telemetry_from_pi_status(event.payload))
+
+    def _on_temperature_event(self, event: Event) -> None:
+        self._merge_telemetry(_telemetry_from_temperature_event(event.payload))
+
+    def _on_balance_event(self, event: Event) -> None:
+        self._merge_telemetry(_telemetry_from_balance(event.payload))
+
+    def pi_status(self, *, timeout: float | None = None) -> ScopeTelemetry:
+        """Poll the ``pi_status`` block — SoC temp, battery %, battery temp,
+        charging state — via ``get_device_state {"params": {"keys":
+        ["pi_status"]}}`` and merge it into the cached telemetry (also
+        folded into ``state().telemetry``). Returns the merged
+        :class:`ScopeTelemetry`."""
+        result = self._transport.request(
+            GET_DEVICE_STATE_METHOD, {"keys": ["pi_status"]}, timeout=timeout
+        )
+        return self._merge_telemetry(_telemetry_from_device_state(result))
+
+    def sensor_temperature(self, *, timeout: float | None = None) -> float:
+        """Poll the camera (imager) sensor temperature via
+        ``get_control_value {"params": {"name": "temperature"}}`` ->
+        ``result.value``, merge it into the cached telemetry, and return it.
+
+        Note: the polled control's unit is the camera library's (tenths of
+        °C on some builds); the pushed ``Temperature`` event carries a plain
+        float °C — the facade passes the polled value through raw and lets
+        the event merge fill in the same field.
+        """
+        result = self._transport.request(
+            GET_CONTROL_VALUE_METHOD, {"name": SENSOR_TEMPERATURE_CONTROL}, timeout=timeout
+        )
+        if not isinstance(result, Mapping) or result.get("value") is None:
+            raise ValueError(f"get_control_value returned no value: {result!r}")
+        value = float(result["value"])
+        self._merge_telemetry(ScopeTelemetry(sensor_temp=value))
+        return value
+
+    def balance_angle(self, *, timeout: float | None = None) -> float | None:
+        """Poll the balance/IMU tilt angle (``balance_sensor.data.angle``,
+        degrees) via ``get_device_state {"params": {"keys":
+        ["balance_sensor"]}}``, merge it into the cached telemetry, and
+        return the merged angle (None when not reported)."""
+        result = self._transport.request(
+            GET_DEVICE_STATE_METHOD, {"keys": ["balance_sensor"]}, timeout=timeout
+        )
+        merged = self._merge_telemetry(_telemetry_from_device_state(result))
+        return merged.balance_angle
+
+    def telemetry(self, *, timeout: float | None = None) -> ScopeTelemetry:
+        """Poll all telemetry sources at once: ``get_device_state`` with
+        ``{"keys": ["pi_status", "balance_sensor"]}`` plus
+        ``get_control_value {"name": "temperature"}`` (best-effort — a
+        firmware build without that control answers an error reply, which
+        is logged and skipped). The merged result is cached (folded into
+        ``state().telemetry``) and returned."""
+        result = self._transport.request(
+            GET_DEVICE_STATE_METHOD,
+            {"keys": ["pi_status", "balance_sensor"]},
+            timeout=timeout,
+        )
+        delta = _telemetry_from_device_state(result)
+        try:
+            self.sensor_temperature(timeout=timeout)
+        except (RpcError, ValueError) as exc:
+            logger.debug("sensor temperature poll failed: %s", exc)
+        return self._merge_telemetry(delta)
+
+    def add_telemetry_handler(self, handler: Callable[[ScopeTelemetry], None]) -> None:
+        """Register ``handler`` to receive the merged :class:`ScopeTelemetry`
+        whenever a telemetry push event arrives (``PiStatus`` /
+        ``Temperature`` / ``BalanceSensor`` deltas, merged by the facade —
+        the raw events are still available via :meth:`on_event`)."""
+        self._telemetry_handlers[handler] = None
+
+    def remove_telemetry_handler(self, handler: Callable[[ScopeTelemetry], None]) -> None:
+        """Remove a handler registered with :meth:`add_telemetry_handler`."""
+        self._telemetry_handlers.pop(handler, None)
+
+    def on_telemetry(
+        self, handler: Callable[[ScopeTelemetry], None] | None = None
+    ) -> Any:
+        """Register ``handler`` for merged telemetry updates, pushed-event
+        driven. Returns ``handler``; called with only the decorator form,
+        so ``@device.on_telemetry`` works too."""
+        if handler is None:
+            def decorator(fn: Callable[[ScopeTelemetry], None]) -> Callable[[ScopeTelemetry], None]:
+                self.add_telemetry_handler(fn)
+                return fn
+
+            return decorator
+        self.add_telemetry_handler(handler)
+        return handler
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -740,7 +1015,10 @@ class Device:
         ``state().lp_filter`` / ``state().wheel_position`` keep the last
         values read back via :meth:`lp_filter_state` / :meth:`set_lp_filter`
         (on fw 9.75 ``View.lp_filter`` is parsed from the state RPC itself
-        whenever the ``View`` node is present).
+        whenever the ``View`` node is present). ``state().telemetry`` keeps
+        the last known :class:`ScopeTelemetry` (polled via :meth:`telemetry`
+        / :meth:`pi_status` or merged from pushed ``PiStatus`` /
+        ``Temperature`` / ``BalanceSensor`` events).
         """
         method, result = compat.call(self._transport, compat.STATE_METHODS)
         with self._state_lock:
@@ -750,6 +1028,12 @@ class Device:
             parsed = _parse_app_state(result, goto_hint=goto_hint)
         else:
             parsed = _parse_state(result, goto_hint=goto_hint)
+        with self._state_lock:
+            telemetry = self._telemetry
+        if telemetry is not None:
+            # the state RPC carries no telemetry — keep the last known values
+            # (polls via telemetry()/pi_status() and pushed delta events)
+            parsed = replace(parsed, telemetry=telemetry)
         if previous is not None:
             # the state RPC does not always carry the heater port / the View
             # node — keep the last known values instead of dropping them
@@ -759,6 +1043,8 @@ class Device:
                 parsed = replace(parsed, lp_filter=previous.lp_filter)
             if parsed.wheel_position is None:
                 parsed = replace(parsed, wheel_position=previous.wheel_position)
+            if parsed.telemetry is None:
+                parsed = replace(parsed, telemetry=previous.telemetry)
         with self._state_lock:
             self._last_state = parsed
         return parsed
@@ -865,7 +1151,7 @@ class Device:
         (which of the two the firmware treats as canonical is undocumented —
         the phone app writes both, so the facade does too; a failing mirror
         is logged, not raised). The duty/power level is NOT set here — that
-        is the scope-telemetry ticket's job.
+        is :meth:`set_dew_heater_power`'s job.
 
         Returns the read-back :class:`HeaterState` (also remembered on
         :attr:`last_state`, i.e. ``state().heater``).
@@ -873,6 +1159,52 @@ class Device:
         on = bool(on)
         self._transport.request(
             OUTPUT_SET2_METHOD, {HEATER_OUTPUT: {"state": on}}, timeout=timeout
+        )
+        try:
+            self._transport.request(
+                SET_SETTING_METHOD, {HEATER_ENABLE_SETTING: on}, timeout=timeout
+            )
+        except RpcError as exc:
+            logger.warning(
+                "set_setting %s mirror failed (pi_output_set2 already applied): %s",
+                HEATER_ENABLE_SETTING,
+                exc,
+            )
+        return self.heater_state(timeout=timeout)
+
+    def set_dew_heater_power(
+        self, power: float, *, timeout: float | None = None
+    ) -> HeaterState:
+        """Set the dew-heater ("Anti-Dew") power level — the duty percent
+        0-100 (scope-telemetry ticket 01).
+
+        Sends ``pi_output_set2 {"params": {"heater": {"state": …, "value":
+        <0-100>}}}`` — the on/off bit follows the seestar_alp
+        ``dew_heater_power`` convention ``state = value > 0`` (0 % = off) —
+        and mirrors the persistent ``set_setting {"heater_enable": …}``
+        best-effort (a failing mirror is logged, not raised), exactly like
+        :meth:`set_dew_heater`. Out-of-range values raise
+        :class:`ValueError` client-side and are also rejected by the Scope
+        with reply code 204 while on.
+
+        Returns the read-back :class:`HeaterState` (``state`` + ``value``
+        duty %, also remembered on :attr:`last_state`, i.e.
+        ``state().heater``).
+        """
+        try:
+            value = float(power)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"dew heater power must be a number in [0, 100] %, got {power!r}"
+            ) from None
+        if not 0.0 <= value <= 100.0:
+            raise ValueError(f"dew heater power must be in [0, 100] %, got {power!r}")
+        duty = round(value)  # round() of a float is an int
+        on = duty > 0
+        self._transport.request(
+            OUTPUT_SET2_METHOD,
+            {HEATER_OUTPUT: {"state": on, "value": duty}},
+            timeout=timeout,
         )
         try:
             self._transport.request(

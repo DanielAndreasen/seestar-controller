@@ -37,6 +37,15 @@ per connection on a worker thread, flipping the switch runs
 ``_marshal``, errors (incl. the idle-only NotIdleError, R22f) revert the
 switch and toast, and the switch is gated while disconnected / offline /
 busy.
+The scope-telemetry ticket 01 is covered the same way: the "Scope status"
+area is read back once per connection on a worker thread (and re-polled by a
+timer), the pushed PiStatus / Temperature / BalanceSensor deltas merged by
+the facade land on the main thread via ``_marshal``, the dew-heater power
+slider next to the on/off switch runs ``device.set_dew_heater_power`` on a
+worker thread with the read-back duty landed on the slider, errors revert
+the slider and toast, everything is gated while disconnected / offline, and
+the worker-thread / destroyed-widget / listener-teardown regressions hold
+(the telemetry listener is removed from the device on destroy).
 """
 
 import dataclasses
@@ -56,7 +65,12 @@ from test_qt_enhance_widgets import pump
 
 from seestar_controller.catalog.coords import J2000Coord
 from seestar_controller.catalog.simbad import NameNotFoundError
-from seestar_controller.link.device import HeaterState, LpFilterState, NotIdleError
+from seestar_controller.link.device import (
+    HeaterState,
+    LpFilterState,
+    NotIdleError,
+    ScopeTelemetry,
+)
 from seestar_controller.link.image import Frame
 from seestar_controller.link.preview import PreviewFrame, decode_payload
 from seestar_controller.observing import (
@@ -698,6 +712,18 @@ class FakeHeaterDevice:
         self._on = bool(on)
         return self.heater_state()
 
+    # scope-telemetry ticket 01: the facade interface also carries the
+    # telemetry handler registration (a no-op here — this fake has no
+    # telemetry; the poll failure is swallowed by the view)
+    def telemetry(self):
+        raise RuntimeError("no telemetry on this fake")
+
+    def add_telemetry_handler(self, handler) -> None:
+        pass
+
+    def remove_telemetry_handler(self, handler) -> None:
+        pass
+
 
 def wait_until(qapp, predicate, timeout: float = 10.0) -> bool:
     """Pump the Qt event loop until ``predicate`` holds (offscreen there is
@@ -913,6 +939,18 @@ class FakeLpDevice:
         self._position = 2 if on else 1
         return self.lp_filter_state()
 
+    # scope-telemetry ticket 01: the facade interface also carries the
+    # telemetry handler registration (a no-op here — this fake has no
+    # telemetry; the poll failure is swallowed by the view)
+    def telemetry(self):
+        raise RuntimeError("no telemetry on this fake")
+
+    def add_telemetry_handler(self, handler) -> None:
+        pass
+
+    def remove_telemetry_handler(self, handler) -> None:
+        pass
+
 
 @pytest.fixture()
 def lp_device():
@@ -1083,4 +1121,315 @@ def test_observe_view_lp_marshal_destroyed_widget(qapp, lp_stub):
     pump(qapp)
     # must not raise even though the C++ widget is gone
     view._marshal(lambda: view.lp_filter_status_label.setText("boom"))
+    pump(qapp)
+
+
+# --- Scope status telemetry + dew-heater power slider (scope-telemetry ticket 01) --
+
+
+class FakeTelemetryDevice:
+    """Duck-typed device facade for the scope-telemetry widget tests — no
+    network, no scope: records the calls, serves a crafted telemetry + heater
+    state, can fail, and can emit merged telemetry push events (dispatched to
+    the registered handlers, like the facade's event merge does)."""
+
+    def __init__(self, *, error: Exception | None = None):
+        self._error = error
+        self._heater = HeaterState(state=False, value=0.0, is_pwm=True, freq=1000)
+        self._telemetry = ScopeTelemetry(
+            soc_temp=42.5,
+            battery_capacity=88.0,
+            battery_temp=23.0,
+            charger_status="Discharging",
+            charge_online=False,
+            is_typec_connected=False,
+            is_overtemp=False,
+            sensor_temp=31.5,
+            balance_angle=1.5,
+        )
+        self.telemetry_reads = 0
+        self.power_calls: list[float] = []
+        self.power_threads: list[int] = []
+        self.telemetry_handlers: list = []
+
+    def heater_state(self) -> HeaterState:
+        if self._error is not None:
+            raise self._error
+        return self._heater
+
+    def set_dew_heater(self, on: bool) -> HeaterState:
+        if self._error is not None:
+            raise self._error
+        self._heater = HeaterState(
+            state=bool(on), value=self._heater.value, is_pwm=True, freq=1000
+        )
+        return self._heater
+
+    def set_dew_heater_power(self, power: float) -> HeaterState:
+        self.power_calls.append(power)
+        self.power_threads.append(threading.get_ident())
+        if self._error is not None:
+            raise self._error
+        duty = round(power)
+        self._heater = HeaterState(
+            state=duty > 0, value=float(duty), is_pwm=True, freq=1000
+        )
+        return self._heater
+
+    def telemetry(self) -> ScopeTelemetry:
+        self.telemetry_reads += 1
+        if self._error is not None:
+            raise self._error
+        return self._telemetry
+
+    def add_telemetry_handler(self, handler) -> None:
+        self.telemetry_handlers.append(handler)
+
+    def remove_telemetry_handler(self, handler) -> None:
+        if handler in self.telemetry_handlers:
+            self.telemetry_handlers.remove(handler)
+
+    def emit_telemetry(self, telemetry: ScopeTelemetry) -> None:
+        """Simulate a pushed PiStatus/Temperature/BalanceSensor delta: the
+        facade merges it into the cached telemetry (sparse delta) and
+        dispatches the MERGED snapshot to the registered handlers."""
+        self._telemetry = (
+            self._telemetry.merged(telemetry) if self._telemetry is not None else telemetry
+        )
+        for handler in list(self.telemetry_handlers):
+            handler(self._telemetry)
+
+
+@pytest.fixture()
+def telemetry_device():
+    return FakeTelemetryDevice()
+
+
+@pytest.fixture()
+def telemetry_stub(controller, telemetry_device):
+    """A stub observe controller whose connection carries the fake
+    telemetry device."""
+    return StubObserveController(controller, project=object(), device=telemetry_device)
+
+
+@pytest.fixture()
+def telemetry_view(qapp, telemetry_stub):
+    """An ObserveView wired like the app wires it: the zero-timer
+    ``invoke_on_main`` and a recording ``show_toast``."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    toasts: list[str] = []
+    view = ObserveView(
+        telemetry_stub, invoke_on_main=invoke_on_main, show_toast=toasts.append
+    )
+    yield view, toasts
+    view.deleteLater()
+    pump(qapp)
+
+
+def test_observe_view_scope_status_read_back_on_connect(qapp, telemetry_view, telemetry_device):
+    """While connected, the view polls the telemetry once (async, off the
+    main loop), registers the push-event listener on the device, and shows
+    the Scope-status rows + the heater power read-back."""
+    view, _toasts = telemetry_view
+    assert view.scope_status_group.title() == "Scope status"
+    assert view.scope_status_rows()["soc_temp"] in ("—", "42.5 °C")  # read may be in flight
+    assert wait_until(qapp, lambda: view.scope_status_rows()["soc_temp"] == "42.5 °C")
+    assert view.scope_status_rows() == {
+        "soc_temp": "42.5 °C",
+        "sensor_temp": "31.5 °C",
+        "battery": "88 %",
+        "battery_temp": "23.0 °C",
+        "charging": "Discharging",
+        "tilt": "1.5°",
+    }
+    assert telemetry_device.telemetry_reads >= 1
+    assert view.telemetry is not None and view.telemetry.soc_temp == 42.5
+    # the push-event listener is registered on the connected device
+    assert len(telemetry_device.telemetry_handlers) == 1
+    # the heater read-back landed on the power slider (duty 0 %)
+    assert wait_until(qapp, lambda: view.heater_power_value_label.text() == "0 %")
+    assert view.heater_power_slider.value() == 0
+
+
+def test_observe_view_telemetry_push_event_updates_labels(qapp, telemetry_view, telemetry_device):
+    """A pushed PiStatus/Temperature/BalanceSensor delta (merged by the
+    facade, dispatched on a worker thread) lands on the main thread via
+    _marshal and updates the Scope-status rows."""
+    view, _toasts = telemetry_view
+    assert wait_until(qapp, lambda: view.scope_status_rows()["soc_temp"] == "42.5 °C")
+
+    delta = ScopeTelemetry(
+        soc_temp=50.0,
+        battery_capacity=70.0,
+        charger_status="Charging",
+        charge_online=True,
+        is_typec_connected=True,
+        sensor_temp=36.0,
+    )
+    # emit from a worker thread, like the transport reader does
+    worker = threading.Thread(target=telemetry_device.emit_telemetry, args=(delta,))
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert wait_until(qapp, lambda: view.scope_status_rows()["soc_temp"] == "50.0 °C")
+    rows = view.scope_status_rows()
+    assert rows["battery"] == "70 %"
+    assert rows["charging"] == "Charging (USB-C)"
+    assert rows["sensor_temp"] == "36.0 °C"
+    # merged: tilt keeps the last known value
+    assert rows["tilt"] == "1.5°"
+
+
+def test_observe_view_heater_power_slider_drives_device_on_worker_thread(
+    qapp, telemetry_view, telemetry_device
+):
+    """Moving the power slider runs ``device.set_dew_heater_power(value)``
+    on a worker thread and the read-back lands on the main thread via
+    _marshal: slider position, value label, and the on/off switch (60 % ->
+    state on) all follow."""
+    view, toasts = telemetry_view
+    assert wait_until(qapp, lambda: view.heater_power_value_label.text() == "0 %")
+
+    landed_idents: list[int] = []
+    original = view._on_heater_power_set
+
+    def spy(*args):
+        landed_idents.append(threading.get_ident())
+        original(*args)
+
+    view._on_heater_power_set = spy  # looked up at call time inside the worker lambda
+    view.heater_power_slider.setValue(60)  # a keyboard-style move (not a drag)
+    assert wait_until(qapp, lambda: view.heater_power_value_label.text() == "60 %")
+    assert telemetry_device.power_calls == [60]
+    # the RPC ran on a worker thread, the outcome landed on the main thread
+    assert telemetry_device.power_threads[0] != threading.main_thread().ident
+    assert landed_idents == [threading.main_thread().ident]
+    assert view.heater_power_slider.value() == 60
+    assert view.heater_switch.isChecked()  # 60 % -> heater on
+    assert view.heater_state is not None and view.heater_state.value == 60.0
+    assert view.heater_status_label.text() == "on"
+    assert toasts == []
+
+
+def test_observe_view_heater_power_error_toasts_and_reverts(qapp, telemetry_view, telemetry_device):
+    """A failing set_dew_heater_power reverts the slider to the last known
+    duty and reports the error through the toast (show_toast)."""
+    view, toasts = telemetry_view
+    assert wait_until(qapp, lambda: view.heater_power_value_label.text() == "0 %")
+    view.heater_power_slider.setValue(40)  # a known duty first
+    assert wait_until(qapp, lambda: view.heater_power_value_label.text() == "40 %")
+
+    telemetry_device._error = RuntimeError("scope unreachable")
+    view.heater_power_slider.setValue(80)  # user tries 80 % -> fails
+    assert wait_until(qapp, lambda: bool(toasts))
+    assert telemetry_device.power_calls == [40, 80]
+    assert "dew heater power" in toasts[-1] and "scope unreachable" in toasts[-1]
+    # the slider reverted to the last known duty (40 %)
+    assert view.heater_power_slider.value() == 40
+    assert view.heater_power_value_label.text() == "40 %"
+
+
+def test_observe_view_telemetry_and_power_gated_when_disconnected(
+    qapp, controller, telemetry_device
+):
+    """Scope-gating: while disconnected the slider is disabled, the status
+    rows are unknown and no telemetry is read; reconnecting re-registers the
+    listener and re-reads; disconnecting again clears the rows and removes
+    the listener."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    stub = StubObserveController(
+        controller, project=object(), status=ConnectionStatus.DISCONNECTED, device=None
+    )
+    view = ObserveView(stub, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    try:
+        assert not view.heater_power_slider.isEnabled()
+        assert view.scope_status_rows()["soc_temp"] == "—"
+        assert view.heater_power_value_label.text() == "—"
+        assert telemetry_device.telemetry_reads == 0  # no read while disconnected
+        assert telemetry_device.telemetry_handlers == []
+
+        stub.set_connection(ConnectionStatus.CONNECTED, telemetry_device)
+        assert view.heater_power_slider.isEnabled()
+        assert wait_until(qapp, lambda: view.scope_status_rows()["soc_temp"] == "42.5 °C")
+        assert telemetry_device.telemetry_reads >= 1
+        assert len(telemetry_device.telemetry_handlers) == 1
+
+        stub.set_connection(ConnectionStatus.DISCONNECTED, None)
+        assert view.scope_status_rows()["soc_temp"] == "—"
+        assert view.heater_power_value_label.text() == "—"
+        assert telemetry_device.telemetry_handlers == []  # listener removed
+        assert not view.heater_power_slider.isEnabled()
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
+def test_observe_view_telemetry_gated_in_offline_mode(telemetry_view):
+    """Offline mode gates the dew-heater power slider like the night
+    controls (disabled + the offline tooltip); ungating re-enables it."""
+    view, _toasts = telemetry_view
+    assert view.heater_power_slider.isEnabled()
+    view.set_scope_gated(True)
+    assert not view.heater_power_slider.isEnabled()
+    assert view.heater_power_slider.toolTip() == OFFLINE_SCOPE_TOOLTIP
+    view.set_scope_gated(False)
+    assert view.heater_power_slider.isEnabled()
+
+
+def test_observe_view_telemetry_marshal_destroyed_widget_and_listener_teardown(
+    qapp, telemetry_stub, telemetry_device
+):
+    """Regressions for the telemetry callbacks: a callback marshalled from a
+    worker thread lands on the main thread, a callback that outlives the
+    widget (RuntimeError on the deleted C++ object) is swallowed by the
+    try/except RuntimeError guard in _marshal, and destroying the view
+    removes the telemetry listener from the device."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(telemetry_stub, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    assert len(telemetry_device.telemetry_handlers) == 1
+    assert view._on_state in telemetry_stub.listeners
+
+    # worker-thread regression: _marshal from a worker lands on the main thread
+    ran: list[int] = []
+
+    def record() -> None:
+        ran.append(threading.get_ident())
+
+    worker = threading.Thread(target=lambda: view._marshal(record))
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "worker thread stuck"
+    assert wait_until(qapp, lambda: bool(ran))
+    assert ran == [threading.main_thread().ident]
+
+    # teardown: destroyed widget -> controller listener AND device telemetry
+    # listener removed
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # -> destroyed
+    pump(qapp)
+    assert view._on_state not in telemetry_stub.listeners
+    assert telemetry_device.telemetry_handlers == []
+
+    def boom() -> None:
+        raise RuntimeError("wrapped C++ object already deleted")
+
+    view._marshal(boom)  # main-thread path: runs directly, guard catches
+    captured: list = []
+    view._invoke_on_main = captured.append
+    worker = threading.Thread(target=lambda: view._marshal(boom))
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(captured) == 1  # queued through the injected invoke_on_main
+    captured[0]()  # the guard swallows the RuntimeError — must not raise
+    # the real render path on the destroyed widget is guarded as well
+    view._marshal(lambda: view._render_telemetry())
+    view._marshal(lambda: view._render_heater_power())
     pump(qapp)

@@ -8,6 +8,7 @@ import pytest
 from seestar_controller.link.device import (
     GOTO_EVENT,
     PARK_EVENT,
+    PI_STATUS_EVENT,
     WHEEL_MOVE_EVENT,
     Device,
     DeviceState,
@@ -15,6 +16,7 @@ from seestar_controller.link.device import (
     HeaterState,
     LpFilterState,
     NotIdleError,
+    ScopeTelemetry,
     StackingProgress,
     WheelMoveError,
     WheelMoveTimeoutError,
@@ -582,6 +584,201 @@ def test_lp_filter_works_on_the_975_dialect(keypair):
             # start_view on 9.75 carries lp_filter too
             d.start_view("star", lp_filter=True)
             assert scope.last_wire_params["iscope_start_view"]["lp_filter"] is True
+        finally:
+            d.disconnect()
+    finally:
+        scope.stop()
+
+
+# --- scope telemetry + dew-heater power (scope-telemetry ticket 01) ---------------
+
+
+def _wait_for(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def test_pi_status_poll_merges_into_state(device, mock_scope):
+    """pi_status() polls get_device_state keys:["pi_status"] and merges the
+    result into the cached telemetry (folded into state().telemetry and kept
+    across plain state polls)."""
+    tel = device.pi_status()
+    assert mock_scope.last_wire_params["get_device_state"] == {"keys": ["pi_status"]}
+    assert tel.soc_temp == 42.5
+    assert tel.battery_capacity == 88.0
+    assert tel.battery_temp == 23.0
+    assert tel.charger_status == "Discharging"
+    assert tel.charge_online is False and tel.is_overtemp is False
+    # not part of the pi_status block -> still unknown
+    assert tel.sensor_temp is None and tel.balance_angle is None
+    assert device.last_state is not None and device.last_state.telemetry == tel
+    assert device.state().telemetry == tel  # kept across polls
+    # a re-poll merges: changed members update, the rest keep their value
+    mock_scope.set_pi_status(temp=51.0, battery_capacity=80)
+    tel = device.pi_status()
+    assert tel.soc_temp == 51.0 and tel.battery_capacity == 80.0
+    assert tel.battery_temp == 23.0 and tel.charger_status == "Discharging"
+    assert device.state().telemetry == tel
+
+
+def test_telemetry_poll_combines_all_sources(device, mock_scope):
+    """telemetry() polls get_device_state keys:["pi_status","balance_sensor"]
+    plus get_control_value {"name":"temperature"} and merges all of them."""
+    tel = device.telemetry()
+    assert mock_scope.last_wire_params["get_device_state"] == {
+        "keys": ["pi_status", "balance_sensor"]
+    }
+    assert mock_scope.last_wire_params["get_control_value"] == {"name": "temperature"}
+    assert tel.soc_temp == 42.5
+    assert tel.sensor_temp == 31.5
+    assert tel.balance_angle == 1.5
+    assert tel.battery_capacity == 88.0 and tel.charger_status == "Discharging"
+    assert device.state().telemetry == tel
+
+
+def test_sensor_temperature_and_balance_angle_accessors(device, mock_scope):
+    assert device.sensor_temperature() == 31.5
+    assert mock_scope.last_wire_params["get_control_value"] == {"name": "temperature"}
+    assert device.last_state.telemetry.sensor_temp == 31.5
+    assert device.balance_angle() == 1.5
+    assert mock_scope.last_wire_params["get_device_state"] == {"keys": ["balance_sensor"]}
+    assert device.last_state.telemetry.balance_angle == 1.5
+
+
+def test_telemetry_poll_tolerates_missing_sensor_control(device, mock_scope):
+    """A firmware build without the temperature control answers an error
+    reply to get_control_value — telemetry() still returns the rest."""
+    mock_scope.rpc_fail_codes["get_control_value"] = 103
+    tel = device.telemetry()
+    assert tel.soc_temp == 42.5 and tel.balance_angle == 1.5
+    assert tel.sensor_temp is None
+
+
+def test_telemetry_events_merge_via_on_telemetry(device, mock_scope):
+    """The pushed PiStatus / Temperature / BalanceSensor events are merged
+    (sparse deltas) into the cached telemetry, dispatched to the
+    on_telemetry handlers, and folded into state().telemetry; the raw events
+    still flow through on_event."""
+    device.telemetry()  # prime the cache
+    received: list[ScopeTelemetry] = []
+    device.on_telemetry(received.append)
+    raw: list = []
+    device.on_event(PI_STATUS_EVENT, raw.append)
+
+    mock_scope.set_pi_status(temp=55.0)  # sparse delta: only temp changed
+    mock_scope.set_sensor_temperature(40.0)
+    mock_scope.set_balance_angle(3.5)
+    assert _wait_for(lambda: len(received) >= 3), "no telemetry events dispatched"
+    last = received[-1]
+    assert last.soc_temp == 55.0
+    assert last.sensor_temp == 40.0
+    assert last.balance_angle == 3.5
+    # merged with the polled cache — unchanged members keep their value
+    assert last.battery_capacity == 88.0 and last.charger_status == "Discharging"
+    assert device.last_state.telemetry == last
+    assert device.state().telemetry == last
+    # the raw PiStatus event is still available via on_event
+    assert raw and raw[-1].name == PI_STATUS_EVENT and raw[-1].payload["temp"] == 55.0
+
+
+def test_telemetry_handler_removal_and_decorator(device, mock_scope):
+    got: list[ScopeTelemetry] = []
+
+    @device.on_telemetry
+    def handler(tel: ScopeTelemetry) -> None:
+        got.append(tel)
+
+    mock_scope.set_balance_angle(2.0)
+    assert _wait_for(lambda: got and got[-1].balance_angle == 2.0)
+    device.remove_telemetry_handler(handler)
+    count = len(got)
+    mock_scope.set_balance_angle(5.0)
+    time.sleep(0.3)
+    assert len(got) == count  # no delivery after removal
+
+
+def test_set_dew_heater_power_round_trip(device, mock_scope):
+    """set_dew_heater_power issues pi_output_set2 {"heater": {"state": …,
+    "value": <0-100>}} (state = value > 0, the seestar_alp convention) plus
+    the set_setting mirror, and reads the duty back via pi_output_get2."""
+    heater = device.set_dew_heater_power(60)
+    assert heater == HeaterState(state=True, value=60.0, is_pwm=True, freq=1000)
+    assert mock_scope.last_wire_params["pi_output_set2"] == {
+        "heater": {"state": True, "value": 60}
+    }
+    assert mock_scope.last_wire_params["set_setting"] == {"heater_enable": True}
+    assert mock_scope.last_wire_params["pi_output_get2"] == "heater"
+    assert device.last_state.heater == heater
+    assert device.state().heater == heater  # kept across polls
+    # a fractional input is rounded to an int duty on the wire
+    heater = device.set_dew_heater_power(55.4)
+    assert mock_scope.last_wire_params["pi_output_set2"] == {
+        "heater": {"state": True, "value": 55}
+    }
+    assert heater.value == 55.0
+    # 0 % = off
+    heater = device.set_dew_heater_power(0)
+    assert heater == HeaterState(state=False, value=0.0, is_pwm=True, freq=1000)
+    assert mock_scope.last_wire_params["pi_output_set2"] == {
+        "heater": {"state": False, "value": 0}
+    }
+    assert mock_scope.last_wire_params["set_setting"] == {"heater_enable": False}
+
+
+def test_set_dew_heater_power_out_of_range_rejected_client_side(device, mock_scope):
+    for bad in (-1, 101, "hot"):
+        with pytest.raises(ValueError):
+            device.set_dew_heater_power(bad)
+    # nothing was sent to the scope
+    assert "pi_output_set2" not in mock_scope.last_wire_params
+
+
+def test_set_dew_heater_power_scope_error_propagates(device, mock_scope):
+    """A non-zero reply to pi_output_set2 propagates as RpcError; the heater
+    is unchanged on the scope."""
+    mock_scope.rpc_fail_codes["pi_output_set2"] = 204
+    with pytest.raises(RpcError) as excinfo:
+        device.set_dew_heater_power(60)
+    assert excinfo.value.reply.code == 204
+    assert device.heater_state().state is False
+
+
+def test_telemetry_and_heater_power_on_the_975_dialect(keypair):
+    """The telemetry + output RPCs are unchanged on fw 9.75 — served there too."""
+    from seestar_controller.link.mock_scope import MockScope
+
+    private_pem, public_pem = keypair
+    scope = MockScope("127.0.0.1", 0, 0, 0, public_pem=public_pem, firmware="9.75")
+    scope.start()
+    try:
+        d = Device.connect(
+            "127.0.0.1",
+            scope.command_port,
+            pem=private_pem,
+            heartbeat_interval=0.1,
+            request_timeout=2.0,
+        )
+        try:
+            tel = d.telemetry()
+            assert tel.soc_temp == 42.5
+            assert tel.sensor_temp == 31.5
+            assert tel.balance_angle == 1.5
+            got: list[ScopeTelemetry] = []
+            d.on_telemetry(got.append)
+            scope.set_pi_status(battery_capacity=66)
+            assert _wait_for(lambda: got and got[-1].battery_capacity == 66.0)
+            # the sparse delta merged with the polled cache
+            assert got[-1].soc_temp == 42.5
+            assert d.set_dew_heater_power(90).value == 90.0
+            assert scope.last_wire_params["pi_output_set2"] == {
+                "heater": {"state": True, "value": 90}
+            }
+            polled = d.state()
+            assert polled.heater is not None and polled.heater.value == 90.0
         finally:
             d.disconnect()
     finally:
