@@ -364,6 +364,13 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
     period_controller = PeriodController(
         lightcurve_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 07: the shared quality controller (the
+    # Lightcurve page's session-quality section follows the viewer controller)
+    from seestar_controller.frame_quality import QualityController
+
+    quality_controller = QualityController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -382,6 +389,7 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         run_controller=run_controller,
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
+        quality_controller=quality_controller,
     )
     window = SeestarWindow(app.qt_app, app.state, **{
         k: getattr(app, k)
@@ -400,6 +408,7 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
             "run_controller",
             "lightcurve_controller",
             "period_controller",
+            "quality_controller",
         )
     })
     try:

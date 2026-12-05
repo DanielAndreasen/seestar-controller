@@ -3,7 +3,9 @@
 per-frame table with outlier flagging) and the page composition of
 :mod:`seestar_controller.ui.views`' Lightcurve view (pyside6-migration
 ticket 06; the period-analysis panel itself is ported in
-:mod:`seestar_controller.qt.period_view`).
+:mod:`seestar_controller.qt.period_view`; the session-quality section of
+the same GTK page is ported in :mod:`seestar_controller.qt.quality_view`
+— pyside6-migration ticket 07).
 
 This module imports ``PySide6`` at module top (it is a widget module, the
 only place allowed to): it is never imported by the pure layer
@@ -760,8 +762,12 @@ class LightcurvePage(QWidget):
     (following the shared viewer controller's project — the currently open
     project) and ``period_controller`` the app's shared
     :class:`~seestar_controller.analysis.fold.PeriodController` bound to that
-    same lightcurve controller (so both plots follow the open project); the
-    app window passes both via :func:`seestar_controller.qt.views.build_view`.
+    same lightcurve controller (so both plots follow the open project), and
+    ``quality_controller`` the app's shared
+    :class:`~seestar_controller.frame_quality.trends.QualityController`
+    (pyside6-migration ticket 07, also following the shared viewer
+    controller's project); the app window passes all three via
+    :func:`seestar_controller.qt.views.build_view`.
     When omitted, the page creates its own, so it also constructs standalone.
     ``invoke_on_main`` marshals worker-thread callbacks onto the Qt main
     thread (default: :func:`seestar_controller.qt.viewer.invoke_on_main`).
@@ -774,6 +780,7 @@ class LightcurvePage(QWidget):
         self,
         lightcurve_controller: LightcurveController | None = None,
         period_controller: Any | None = None,
+        quality_controller: Any | None = None,
         *,
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
         parent: QWidget | None = None,
@@ -781,6 +788,7 @@ class LightcurvePage(QWidget):
         super().__init__(parent)
         # deferred import: qt.period_view imports this module's canvas base
         from .period_view import PeriodView
+        from .quality_view import SessionQualityView
 
         self._invoke_on_main = invoke_on_main or _qt_invoke_on_main
         self._lightcurve_controller = (
@@ -795,6 +803,19 @@ class LightcurvePage(QWidget):
                 self._lightcurve_controller, invoke_on_main=self._invoke_on_main
             )
         self._period_controller = period_controller
+        # pyside6-migration ticket 07: the session-quality section (frame
+        # quality) — the shared quality controller when passed, else a fresh
+        # one following the lightcurve controller's viewer controller
+        if quality_controller is None:
+            from seestar_controller.frame_quality.trends import QualityController
+
+            quality_controller = QualityController(
+                viewer_controller=getattr(
+                    self._lightcurve_controller, "viewer_controller", None
+                ),
+                invoke_on_main=self._invoke_on_main,
+            )
+        self._quality_controller = quality_controller
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -831,6 +852,12 @@ class LightcurvePage(QWidget):
             self._period_controller, invoke_on_main=self._invoke_on_main
         )
         layout.addWidget(self._period_view, stretch=1)
+        # pyside6-migration ticket 07: the session-quality section of the
+        # Lightcurve page (the GTK page carries it at the bottom too)
+        self._quality_view = SessionQualityView(
+            self._quality_controller, invoke_on_main=self._invoke_on_main
+        )
+        layout.addWidget(self._quality_view)
 
     # -- public helpers (also used by the widget tests) ------------------------------
 
@@ -853,6 +880,18 @@ class LightcurvePage(QWidget):
     def period_view(self) -> Any:
         """The period-analysis panel (periodogram + folded lightcurve)."""
         return self._period_view
+
+    @property
+    def quality_controller(self) -> Any:
+        """The shared pure-layer quality controller (pyside6-migration
+        ticket 07) driving the session-quality section of this page."""
+        return self._quality_controller
+
+    @property
+    def quality_view(self) -> Any:
+        """The session-quality section (summary card + per-frame table +
+        FWHM / background / airmass trend plots, pyside6-migration ticket 07)."""
+        return self._quality_view
 
     @property
     def export_csv_button(self) -> QPushButton:

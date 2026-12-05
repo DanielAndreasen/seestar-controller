@@ -108,6 +108,13 @@ def qt_app(qapp, tmp_path):
     period_controller = PeriodController(
         lightcurve_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 07: the shared quality controller (the
+    # Lightcurve page's session-quality section follows the viewer controller)
+    from seestar_controller.frame_quality import QualityController
+
+    quality_controller = QualityController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -126,6 +133,7 @@ def qt_app(qapp, tmp_path):
         run_controller=run_controller,
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
+        quality_controller=quality_controller,
     )
 
 
@@ -150,6 +158,7 @@ def window(qt_app):
         run_controller=qt_app.run_controller,
         lightcurve_controller=qt_app.lightcurve_controller,
         period_controller=qt_app.period_controller,
+        quality_controller=qt_app.quality_controller,
     )
     yield win
     win.toasts.detach()
@@ -212,6 +221,11 @@ def test_lightcurve_page_is_wired_to_the_shared_analysis_controllers(qt_app, win
     assert page.lightcurve_view.controller is qt_app.lightcurve_controller
     assert page.period_view.controller is qt_app.period_controller
     assert page.period_view.controller.lightcurve_controller is qt_app.lightcurve_controller
+    # pyside6-migration ticket 07: the session-quality section of the page
+    # is wired to the shared quality controller (which follows the viewer)
+    assert page.quality_controller is qt_app.quality_controller
+    assert page.quality_view.controller is qt_app.quality_controller
+    assert qt_app.quality_controller.viewer_controller is qt_app.viewer_controller
     window.show_view("lightcurve")
     assert window.view_stack.currentWidget().property("view_id") == "lightcurve"
     assert window.state.current_view_id == "lightcurve"

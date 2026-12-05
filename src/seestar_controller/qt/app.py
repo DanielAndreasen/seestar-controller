@@ -112,8 +112,21 @@ Analysis views (pyside6-migration ticket 06): the **Lightcurve** page
 (following the shared viewer controller, so the open project becomes the
 lightcurve's project) and the shared
 :class:`~seestar_controller.analysis.fold.PeriodController` bound to it —
-both marshalling worker-thread results via :func:`invoke_on_main`. The
-other pages are placeholders until their follow-up migration tickets.
+both marshalling worker-thread results via :func:`invoke_on_main`.
+
+Frame quality (pyside6-migration ticket 07): the Lightcurve page also
+carries the session-quality section
+(:class:`~seestar_controller.qt.quality_view.SessionQualityView` — the
+per-frame quality table + summary card + FWHM / background / airmass trend
+plots), driven by the shared
+:class:`~seestar_controller.frame_quality.QualityController` (following
+the shared viewer controller, so the open project becomes the quality
+trends' project; its ``invoke_on_main`` is :func:`invoke_on_main`, so
+worker-thread store reads + notifications land on the Qt main thread). The
+window passes it down to the Lightcurve page via
+:func:`seestar_controller.qt.views.build_view`.
+
+The other pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -149,6 +162,7 @@ from PySide6.QtWidgets import (
 from seestar_controller.analysis import LightcurveController, PeriodController
 from seestar_controller.astrometry import SolveController
 from seestar_controller.enhance import EditorController, ViewerController
+from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
@@ -291,6 +305,14 @@ class SeestarQtApplication(QApplication):
         self.period_controller = PeriodController(
             self.lightcurve_controller, invoke_on_main=invoke_on_main
         )
+        # Frame-quality section of the Lightcurve page (pyside6-migration
+        # ticket 07): the shared pure-layer quality controller following the
+        # shared viewer controller (the open project becomes the quality
+        # trends' project), marshalling worker-thread results onto the Qt
+        # main thread via invoke_on_main.
+        self.quality_controller = QualityController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
         self.settings_controller.add_listener(self._on_settings_changed)
 
     def _on_settings_changed(self, values: dict[str, str]) -> None:
@@ -328,6 +350,7 @@ class SeestarWindow(QMainWindow):
         run_controller: RunController | None = None,
         lightcurve_controller: LightcurveController | None = None,
         period_controller: PeriodController | None = None,
+        quality_controller: QualityController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -384,6 +407,11 @@ class SeestarWindow(QMainWindow):
             period_controller
             if period_controller is not None
             else app.period_controller
+        )
+        self._quality_controller = (
+            quality_controller
+            if quality_controller is not None
+            else app.quality_controller
         )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
@@ -452,6 +480,7 @@ class SeestarWindow(QMainWindow):
                 run_controller=self._run_controller,
                 lightcurve_controller=self._lightcurve_controller,
                 period_controller=self._period_controller,
+                quality_controller=self._quality_controller,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -615,6 +644,12 @@ class SeestarWindow(QMainWindow):
         """The shared period controller (drives the Lightcurve page's
         period-analysis panel)."""
         return self._period_controller
+
+    @property
+    def quality_controller(self) -> QualityController:
+        """The shared quality controller (drives the Lightcurve page's
+        session-quality section, pyside6-migration ticket 07)."""
+        return self._quality_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

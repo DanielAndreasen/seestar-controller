@@ -36,7 +36,13 @@ via :func:`build_view`). The **Lightcurve** page is ported too
 mag-vs-JD plot + per-frame table with outlier flagging plus the
 periodogram/folded-lightcurve panel of
 :class:`~seestar_controller.qt.period_view.PeriodView`, driven by the shared
-pure analysis controllers passed in via :func:`build_view`). The other
+pure analysis controllers passed in via :func:`build_view`), and carries
+the **session-quality section** at its bottom (pyside6-migration ticket 07
+— :class:`~seestar_controller.qt.quality_view.SessionQualityView`: the
+per-frame quality table + summary card + FWHM / background / airmass trend
+plots, driven by the shared pure
+:class:`~seestar_controller.frame_quality.trends.QualityController` passed
+in via :func:`build_view`). The other
 pages are placeholder pages until their follow-up migration tickets port
 them (H-R diagram, projects).
 
@@ -62,6 +68,7 @@ from seestar_controller.analysis.lightcurve import LightcurveController
 from seestar_controller.astrometry.controller import SolveController
 from seestar_controller.enhance.editor_controller import EditorController
 from seestar_controller.enhance.viewer_controller import ViewerController
+from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia.overlay import CrossmatchController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
@@ -208,6 +215,7 @@ def build_view(
     run_controller: RunController | None = None,
     lightcurve_controller: LightcurveController | None = None,
     period_controller: PeriodController | None = None,
+    quality_controller: QualityController | None = None,
     show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
@@ -237,7 +245,10 @@ def build_view(
     ``period_controller`` are forwarded to the Lightcurve page
     (pyside6-migration ticket 06 — a fresh period controller bound to a fresh
     lightcurve controller is created when omitted, so the page also
-    constructs standalone); ``invoke_on_main`` is bound to the
+    constructs standalone); ``quality_controller`` is forwarded to the
+    Lightcurve page's session-quality section (pyside6-migration ticket 07 —
+    a fresh quality controller following the lightcurve controller's viewer
+    controller is created when omitted); ``invoke_on_main`` is bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
@@ -319,6 +330,8 @@ def build_view(
             kwargs["lightcurve_controller"] = lightcurve_controller
         if period_controller is not None:
             kwargs["period_controller"] = period_controller
+        if quality_controller is not None:
+            kwargs["quality_controller"] = quality_controller
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtLightcurvePage(**kwargs)

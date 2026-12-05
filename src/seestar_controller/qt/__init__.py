@@ -41,7 +41,12 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   (pyside6-migration ticket 06: the Lightcurve page — the matplotlib
   mag-vs-JD plot + per-frame table with outlier flagging and the
   periodogram/folded-lightcurve panel — driven by the pure
-  :mod:`seestar_controller.analysis` controllers). These modules import
+  :mod:`seestar_controller.analysis` controllers), and
+  :mod:`.quality_view` (pyside6-migration ticket 07: the session-quality
+  section of the Lightcurve page — the per-frame quality table + the
+  per-session summary card + the FWHM / background / airmass matplotlib
+  trend plots — driven by the pure
+  :mod:`seestar_controller.frame_quality` controller). These modules import
   ``PySide6`` at module top — they are re-exported here **lazily** (PEP 562
   ``__getattr__``), so ``import seestar_controller.qt`` never imports Qt and
   the CLI works without the ``gui`` extra.
@@ -91,11 +96,13 @@ _WIDGET_EXPORTS = {
     "MagPlotCanvas": "results_view",
     "QueueEditor": "queue_editor",
     "ResultsPanel": "results_view",
+    "SessionQualityView": "quality_view",
     "SettingsDialog": "settings_dialog",
     "StarPickerView": "star_picker",
     "SuggestionsPanel": "suggestions_panel",
     "NotificationToasts": "toast",
     "ToastArea": "toast",
+    "TrendPlot": "quality_view",
     "PlaceholderView": "views",
     "build_view": "views",
 }
@@ -137,11 +144,13 @@ __all__ = [
     "ResultsPanel",
     "SeestarQtApplication",
     "SeestarWindow",
+    "SessionQualityView",
     "SettingsDialog",
     "SolvePanel",
     "StarPickerView",
     "SuggestionsPanel",
     "ToastArea",
+    "TrendPlot",
     "apply_dark_theme",
     "build_view",
     "main",
