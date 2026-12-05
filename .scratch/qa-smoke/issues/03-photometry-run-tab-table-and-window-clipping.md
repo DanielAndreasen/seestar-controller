@@ -9,4 +9,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §3.
 
-**Status:** needs-triage
+**Status:** fixed in 8f52477 (branch wt/qa-03-clipping, local only — not merged)
