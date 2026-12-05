@@ -347,12 +347,24 @@ class ResultsPanel(QWidget):
         self._table.setHorizontalHeaderLabels(["jd / utc", "mag", "± err", "excluded"])
         self._table.setMinimumWidth(260)
         self._table.setMinimumHeight(120)
-        self._table.setMaximumHeight(220)
+        # qa-smoke issue 03: NO maximum height — the table has stretch=1 in
+        # box_layout below, so it fills the pane's full height instead of
+        # leaving a dead gap above it (the old setMaximumHeight(220) capped it)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self._table.horizontalHeader().setSectionResizeMode(
-            _COL_JD, QHeaderView.ResizeMode.Stretch
-        )
+        header = self._table.horizontalHeader()
+        # qa-smoke issue 03: the "excluded" checkbox column must never be cut
+        # off at a narrow (~320 px) pane — the numeric columns size to their
+        # contents while "jd / utc" AND the last "excluded" column both
+        # stretch, so together they always exactly fill the viewport (a plain
+        # stretchLastSection does not shrink the last section back when the
+        # pane is very narrow); the horizontal scrollbar is off, so the table
+        # never needs an h-scroll at any pane width
+        header.setSectionResizeMode(_COL_MAG, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(_COL_ERR, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(_COL_JD, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(_COL_EXCLUDED, QHeaderView.ResizeMode.Stretch)
+        self._table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._table.cellClicked.connect(self._on_cell_clicked)
         self._table.itemChanged.connect(self._on_item_changed)
         box_layout.addWidget(self._table, stretch=1)
@@ -549,6 +561,11 @@ class ResultsPanel(QWidget):
                 self._session_dropdown.setCurrentIndex(index)
         finally:
             self._updating = False
+        # qa-smoke issue 03: a successful re-list clears a stale error status
+        # (e.g. the "no project" error shown before a project was opened —
+        # the label would otherwise keep showing it even with a project open)
+        if self._status_label.property("error"):
+            self.set_status("", error=False)
         return sessions
 
     def run(self) -> threading.Thread | None:

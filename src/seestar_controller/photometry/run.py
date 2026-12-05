@@ -786,6 +786,10 @@ class RunController:
             self._db_thread_id = threading.get_ident()
         with self._lock:
             self._lightcurve = None
+            # qa-smoke issue 03: a project change invalidates a stale error
+            # (e.g. the "no project" error recorded before one was opened) —
+            # same as ViewerController.set_project()
+            self._error = None
         self._emit()
 
     def attach_picker(self, picker_controller: PickController) -> None:
@@ -821,6 +825,7 @@ class RunController:
             self._db_thread_id = threading.get_ident()
             with self._lock:
                 self._lightcurve = None
+                self._error = None  # qa-smoke issue 03: no stale "no project" error
             self._emit()
 
     def _require_project(self) -> Any:
@@ -828,8 +833,7 @@ class RunController:
         project = self.project
         if project is None:
             raise RunError(
-                "no project — set one with set_project() first "
-                "(the Projects view is a later ticket)"
+                "no project — open a project first (Projects view)"
             )
         return project
 

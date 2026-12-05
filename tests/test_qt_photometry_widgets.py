@@ -1606,3 +1606,133 @@ def test_destroyed_suggestions_panel_marshal_guard(qapp, suggest_controller):
         )
     finally:
         _delete_later_quietly(qapp, panel)
+
+
+# ---------------------------------------------------------------------------
+# qa-smoke issue 03: Run-tab table layout + stale status text at 1280x800
+# ---------------------------------------------------------------------------
+
+
+def test_run_tab_table_columns_and_plot_fully_visible_at_1280x800(qapp, project):
+    """qa-smoke issue 03 regression: at a normal 1280x800 window the Run
+    tab's measurements table shows ALL columns — the "excluded" checkbox
+    column used to be cut off at the default ~320 px table pane (h-scrollbar)
+    — and has no dead gap above it (the old ``setMaximumHeight(220)`` capped
+    it), while the MagPlotCanvas stays fully visible
+    (``visibleRegion`` covers the geometry)."""
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    QWIDGETSIZE_MAX = 16777215  # Qt's QWIDGETSIZE_MAX (not exposed by PySide6)
+
+    from seestar_controller.qt.views import build_view
+
+    vc = ViewerController(project)
+    pc = PickController(viewer_controller=vc)
+    rc = RunController(project=project, picker_controller=pc)
+    page = build_view(
+        "photometry",
+        picker_controller=pc,
+        viewer_controller=vc,
+        suggest_controller=SuggestionController(pc, lookup=_mock_lookup([])),
+        run_controller=rc,
+    )
+    host = QWidget()
+    host_layout = QVBoxLayout(host)
+    host_layout.setContentsMargins(0, 0, 0, 0)
+    host_layout.addWidget(page)
+    host.resize(1280, 800)
+    host.show()
+    pump(qapp)
+    assert (host.width(), host.height()) == (1280, 800)
+    page.select_tab("run")
+    pump(qapp)
+
+    session = _store_subs(project, n=4)
+    _save_widget_picks(project)
+    report = rc.run_session(session)  # main thread: rendered synchronously
+    pump(qapp)
+    assert len(report.measurements) == 4
+
+    panel = page.results_panel
+    table = panel.table
+    plot = panel.plot
+    assert table.isVisible() and plot.isVisible()
+    # pin the table pane to the reported ~320 px splitter size
+    splitter = panel._splitter
+    splitter.setSizes([320, max(1, splitter.width() - 320)])
+    pump(qapp)
+    table_pane_width = splitter.sizes()[0]
+    assert table_pane_width == 320
+
+    # no dead gap: the maximum-height cap is gone and the table is really tall
+    assert table.maximumHeight() == QWIDGETSIZE_MAX  # no cap (was 220)
+    assert table.height() > 220
+
+    # all columns visible, no h-scrollbar needed: every header section (incl.
+    # the last "excluded" column) fits inside the table viewport
+    header = table.horizontalHeader()
+    viewport_width = table.viewport().width()
+    assert not table.horizontalScrollBar().isVisible()
+    assert header.length() <= viewport_width
+    for col in range(table.columnCount()):
+        pos = header.sectionViewportPosition(col)
+        size = header.sectionSize(col)
+        assert size > 0, f"column {col} has zero width"
+        assert 0 <= pos and pos + size <= viewport_width, (
+            f"column {col} spans [{pos}, {pos + size}] but the viewport is "
+            f"{viewport_width} wide"
+        )
+
+    # even at the table's minimum pane width (260 px) the columns still all fit
+    splitter.setSizes([260, max(1, splitter.width() - 260)])
+    pump(qapp)
+    for col in range(table.columnCount()):
+        pos = header.sectionViewportPosition(col)
+        size = header.sectionSize(col)
+        assert size > 0 and 0 <= pos and pos + size <= table.viewport().width()
+
+    # the Run-tab plot is fully visible: visibleRegion covers the geometry
+    assert not plot.visibleRegion().isEmpty()
+    assert plot.visibleRegion().boundingRect().size() == plot.size()
+    assert plot.width() > 0 and plot.height() > 0
+    host.hide()
+    pump(qapp)
+    host.deleteLater()
+
+
+def test_run_tab_status_text_is_neutral_and_cleared_when_a_project_opens(qapp, project):
+    """qa-smoke issue 03 regression: the Run tab's status (and the pure-layer
+    "no project" errors behind it) carries no dev-era "later ticket" wording,
+    and the status no longer keeps showing the no-project error once a
+    project is open (it used to stay stale after ``set_project``)."""
+    from seestar_controller.enhance import EnhanceError, ViewerController
+    from seestar_controller.photometry import PickingError, RunError
+    from seestar_controller.qt.app import invoke_on_main
+    from seestar_controller.qt.results_view import ResultsPanel
+
+    rc = RunController(invoke_on_main=invoke_on_main)
+    w = ResultsPanel(run_controller=rc, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    # no project yet: a clean, neutral, actionable status — no "later ticket"
+    assert "no project" in w.status_label.text()
+    assert "later ticket" not in w.status_label.text()
+    assert "Projects view" in w.status_label.text()
+    with pytest.raises(RunError, match="no project") as run_exc:
+        rc.run_session("whatever")
+    assert "later ticket" not in str(run_exc.value)
+    vc = ViewerController()
+    with pytest.raises(EnhanceError, match="no project") as vc_exc:
+        vc.refresh_stacks()
+    assert "later ticket" not in str(vc_exc.value)
+    pc = PickController()
+    with pytest.raises(PickingError, match="no project") as pc_exc:
+        pc.save()
+    assert "later ticket" not in str(pc_exc.value)
+
+    # a project opens: the stale error is cleared (controller + status label)
+    rc.set_project(project)
+    pump(qapp)
+    assert rc.snapshot.error is None
+    assert w.status_label.property("error") is not True
+    assert "later ticket" not in w.status_label.text()
+    w.deleteLater()

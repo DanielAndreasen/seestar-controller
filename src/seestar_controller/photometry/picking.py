@@ -1044,8 +1044,7 @@ class PickController:
         project = project if project is not None else self._project
         if project is None:
             raise PickingError(
-                "no project — set one with set_project() first "
-                "(the Projects view is a later ticket)"
+                "no project — open a project first (Projects view)"
             )
         try:
             stored = [self._stored_from_spec(spec) for spec in self._picks]
@@ -1069,8 +1068,7 @@ class PickController:
         project = project if project is not None else self._project
         if project is None:
             raise PickingError(
-                "no project — set one with set_project() first "
-                "(the Projects view is a later ticket)"
+                "no project — open a project first (Projects view)"
             )
         try:
             stored = load_star_picks(project)

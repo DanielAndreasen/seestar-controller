@@ -293,8 +293,7 @@ def list_project_frames(
     """
     if project is None:
         raise EnhanceError(
-            "no project — set one with ViewerController.set_project() first "
-            "(the Projects view is a later ticket)"
+            "no project — open a project first (Projects view)"
         )
     try:
         frames: list[Frame] = list_frames(project, kind=kind)
@@ -381,8 +380,7 @@ def list_project_mosaics(project: Project | None) -> list[StackInfo]:
     """
     if project is None:
         raise EnhanceError(
-            "no project — set one with ViewerController.set_project() first "
-            "(the Projects view is a later ticket)"
+            "no project — open a project first (Projects view)"
         )
     mosaics_dir = project.path / MOSAICS_DIR
     if not mosaics_dir.is_dir():

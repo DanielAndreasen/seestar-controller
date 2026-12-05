@@ -257,8 +257,7 @@ class ViewerController:
             self._error = None
             self._notify()
             raise EnhanceError(
-                "no project — set one with set_project() first "
-                "(the Projects view is a later ticket)"
+                "no project — open a project first (Projects view)"
             )
         frames = list_project_frames(self._project)
         mosaics = list_project_mosaics(self._project)
@@ -311,8 +310,7 @@ class ViewerController:
         if self._project is None:
             self._fail(
                 EnhanceError(
-                    "no project — set one with set_project() first "
-                    "(the Projects view is a later ticket)"
+                    "no project — open a project first (Projects view)"
                 )
             )
         if frame_id is None:
@@ -362,8 +360,7 @@ class ViewerController:
         if self._project is None:
             self._fail(
                 EnhanceError(
-                    "no project — set one with set_project() first "
-                    "(the Projects view is a later ticket)"
+                    "no project — open a project first (Projects view)"
                 )
             )
         file_path = Path(path)
