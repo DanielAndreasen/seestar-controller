@@ -314,6 +314,128 @@ def test_showing_every_sidebar_page_offscreen_smoke(qapp, window):
     qapp.processEvents()
 
 
+# --- qa-smoke issue 02: window min size + scrollable pages at 1280x800 -------
+
+
+def test_window_minimum_size_hint_fits_a_normal_1280x800_display(qapp, window):
+    """qa-smoke issue 02 regression: a ``QStackedLayout`` takes the MAX of
+    its hints over ALL pages (hidden ones included), which used to push the
+    window's ``minimumSizeHint`` to 1244x1662 — taller than a normal
+    display, so real screens clamped the window and squeezed page bottoms.
+    The stack's explicit minimum is now capped (app.VIEW_STACK_MIN_*), so
+    the hint fits 1280x800 and the window really resizes to 1280x800."""
+    hint = window.minimumSizeHint()
+    assert hint.width() <= 1280
+    assert hint.height() <= 800
+    window.show()
+    qapp.processEvents()
+    window.resize(1280, 800)
+    qapp.processEvents()
+    # the offscreen QPA clamps a resize below the minimum hint — if the hint
+    # were still > 1280x800 this would NOT stick at 1280x800
+    assert (window.width(), window.height()) == (1280, 800)
+    window.hide()
+    qapp.processEvents()
+
+
+def test_observe_page_weather_group_fully_visible_at_1280x800(qapp, window):
+    """qa-smoke issue 02 regression ("I can't see the weather information"):
+    at a normal 1280x800 window the Observe LEFT PANE lives in a QScrollArea
+    (observe_view.left_pane_scroll) instead of a plain splitter widget, so
+    its content keeps its natural height (no more 0-height weather rows)
+    and scrolls into view. Asserts the Weather group + all 9 row labels have
+    nonzero height and, once scrolled into view, are FULLY visible
+    (visibleRegion covers the widget's geometry); the Scope-status group,
+    plan group and QueueEditor are likewise reachable with nonzero height.
+
+    The data gating is untouched: rows still read "—" until a session is
+    open — only the layout/visibility is asserted here.
+    """
+    from PySide6.QtWidgets import QFormLayout
+
+    window.show()
+    qapp.processEvents()
+    window.resize(1280, 800)
+    qapp.processEvents()
+    window.show_view("observe")
+    qapp.processEvents()
+    assert (window.width(), window.height()) == (1280, 800)
+    page = window.view_page("observe")
+
+    weather = page.weather_group()
+    form = weather.layout()
+    row_labels = [
+        form.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
+        for row in range(form.rowCount())
+    ]
+    assert len(row_labels) == 9  # temperature … conditions
+    # nonzero height even before scrolling: the scroll area keeps the pane's
+    # natural height instead of squeezing the rows to 0 (the old bug)
+    assert weather.height() > 0
+    for label in row_labels:
+        assert label.height() > 0
+
+    scroll = page.left_pane_scroll
+    assert scroll.widget() is not None
+    # scroll the weather group into view: it and every row label must be
+    # FULLY visible (visibleRegion bounding rect == the widget's size)
+    scroll.ensureWidgetVisible(weather, 0, 0)
+    qapp.processEvents()
+    assert not weather.visibleRegion().isEmpty()
+    assert weather.visibleRegion().boundingRect().size() == weather.size()
+    for label in row_labels:
+        assert not label.visibleRegion().isEmpty()
+        assert label.visibleRegion().boundingRect().size() == label.size()
+        assert label.height() > 0
+    # data gating unchanged: rows read "—" with no session open
+    assert set(page.weather_rows().values()) == {"—"}
+
+    # the other left-pane groups are reachable and fully rendered too
+    for group in (page.scope_status_group, page.plan_group):
+        assert group.height() > 0
+        scroll.ensureWidgetVisible(group, 0, 0)
+        qapp.processEvents()
+        assert not group.visibleRegion().isEmpty()
+        assert group.visibleRegion().boundingRect().size() == group.size()
+    queue_editor = page.queue_editor
+    assert queue_editor.height() > 0
+    scroll.ensureWidgetVisible(queue_editor, 0, 0)
+    qapp.processEvents()
+    assert not queue_editor.visibleRegion().isEmpty()
+    window.hide()
+    qapp.processEvents()
+
+
+def test_no_page_renders_zero_height_labels_at_1280x800(qapp, window):
+    """qa-smoke issue 02 regression, all pages: shown at a normal 1280x800
+    window, every page renders without 0-height visible labels (the tall
+    pages — Observe, Lightcurve, Photometry — scroll internally instead of
+    being squeezed; before the fix the Lightcurve page had 2 zero-height
+    labels and the Observe weather rows were all 0-height)."""
+    from PySide6.QtWidgets import QLabel
+
+    from seestar_controller.qt.views import QT_VIEWS
+
+    window.show()
+    qapp.processEvents()
+    window.resize(1280, 800)
+    qapp.processEvents()
+    assert (window.width(), window.height()) == (1280, 800)
+    for view in QT_VIEWS:
+        window.show_view(view.id)
+        qapp.processEvents()
+        page = window.view_stack.currentWidget()
+        assert page.isVisible()
+        zero_height = [
+            label
+            for label in page.findChildren(QLabel)
+            if label.isVisible() and label.width() > 0 and label.height() == 0
+        ]
+        assert zero_height == [], f"{view.id}: 0-height visible labels {zero_height}"
+    window.hide()
+    qapp.processEvents()
+
+
 def test_lightcurve_page_is_wired_to_the_shared_analysis_controllers(qt_app, window):
     """pyside6-migration ticket 06: the Lightcurve page is wired to the app's
     shared pure analysis controllers (the lightcurve controller follows the

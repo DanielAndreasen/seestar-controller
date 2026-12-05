@@ -271,6 +271,18 @@ APP_NAME = "Seestar Controller"
 #: Sidebar minimum width (pixels).
 SIDEBAR_WIDTH = 180
 
+#: Minimum-size floor of the view stack (pixels) — qa-smoke issue 02: a
+#: ``QStackedLayout`` takes the MAX of its size/minimum hints over ALL pages
+#: (hidden ones included), which used to push the window's
+#: ``minimumSizeHint`` to 1244x1662 — taller than a normal display, so real
+#: screens clamped the window and squeezed page bottoms (the Observe page's
+#: weather group rendered 0-height rows). Pages that need more room scroll
+#: internally now (Observe left pane, Lightcurve content), so the stack's
+#: explicit minimum is capped at a sane floor and the window fits a normal
+#: 1280x800 screen.
+VIEW_STACK_MIN_WIDTH = 1024
+VIEW_STACK_MIN_HEIGHT = 480
+
 
 def invoke_on_main(callback: Callable[[], None]) -> None:
     """Marshal a pure-layer callback onto the Qt main thread.
@@ -727,6 +739,13 @@ class SeestarWindow(QMainWindow):
             )
             page.setProperty("view_id", view.id)
             self._view_stack.addWidget(page)
+        # qa-smoke issue 02: cap the stack's minimum-size contribution (see
+        # VIEW_STACK_MIN_WIDTH/HEIGHT above) so the window's minimumSizeHint
+        # stays within a normal display instead of the stacked max over all
+        # pages — the tall pages scroll internally instead.
+        self._view_stack.setMinimumSize(
+            QSize(VIEW_STACK_MIN_WIDTH, VIEW_STACK_MIN_HEIGHT)
+        )
         splitter.addWidget(self._sidebar)
         splitter.addWidget(self._view_stack)
         splitter.setStretchFactor(0, 0)

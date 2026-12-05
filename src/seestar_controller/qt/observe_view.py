@@ -651,7 +651,31 @@ class ObserveView(QWidget):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
-        splitter.addWidget(self._build_left_pane())
+        # qa-smoke issue 02: the left pane's content (queue editor, plan
+        # group, night controls, scope status, weather) is taller than a
+        # normal window, and a plain widget inside the splitter gets
+        # squeezed instead — at 1280x800 the weather group's row labels
+        # rendered 0-height. The pane therefore lives in a vertical scroll
+        # area (like the sections below the splitter, see below), so it
+        # scrolls at short window heights instead of clipping.
+        self._left_pane_scroll = QScrollArea()
+        self._left_pane_scroll.setObjectName("leftPaneScroll")
+        self._left_pane_scroll.setWidgetResizable(True)
+        self._left_pane_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        left_pane = self._build_left_pane()
+        # a QScrollArea does not propagate its content's minimum WIDTH, so
+        # pin the scroll area to the pane's minimum width + frame/scrollbar
+        # chrome — otherwise the splitter may give the pane less than its
+        # content needs and the rows clip horizontally (qa-smoke issue 02)
+        self._left_pane_scroll.setMinimumWidth(
+            left_pane.minimumSizeHint().width()
+            + 2 * self._left_pane_scroll.frameWidth()
+            + self._left_pane_scroll.verticalScrollBar().sizeHint().width()
+        )
+        self._left_pane_scroll.setWidget(left_pane)
+        splitter.addWidget(self._left_pane_scroll)
         splitter.addWidget(self._build_right_pane())
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 1)
@@ -1024,6 +1048,12 @@ class ObserveView(QWidget):
     def splitter(self) -> QSplitter:
         """The two-pane split."""
         return self._splitter
+
+    @property
+    def left_pane_scroll(self) -> QScrollArea:
+        """The scroll area wrapping the left pane (qa-smoke issue 02: the
+        pane's content is taller than a normal window, so it scrolls)."""
+        return self._left_pane_scroll
 
     @property
     def preview_stack(self) -> QStackedWidget:

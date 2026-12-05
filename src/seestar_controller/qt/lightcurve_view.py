@@ -74,6 +74,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QTableWidget,
@@ -860,17 +861,35 @@ class LightcurvePage(QWidget):
         self._lightcurve_view = LightcurveView(
             self._lightcurve_controller, invoke_on_main=self._invoke_on_main
         )
-        layout.addWidget(self._lightcurve_view, stretch=1)
         self._period_view = PeriodView(
             self._period_controller, invoke_on_main=self._invoke_on_main
         )
-        layout.addWidget(self._period_view, stretch=1)
         # pyside6-migration ticket 07: the session-quality section of the
         # Lightcurve page (the GTK page carries it at the bottom too)
         self._quality_view = SessionQualityView(
             self._quality_controller, invoke_on_main=self._invoke_on_main
         )
-        layout.addWidget(self._quality_view)
+        # qa-smoke issue 02: the page's natural height (~1900 px with the
+        # quality section) is taller than a normal window, and a plain
+        # QVBoxLayout gets squeezed instead (the trend plots clipped to
+        # ~22 px visible at 1280x800). The three panels therefore live in a
+        # vertical scroll area below the export toolbar, so the page
+        # scrolls at short window heights instead of clipping.
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
+        content_layout.addWidget(self._lightcurve_view, stretch=1)
+        content_layout.addWidget(self._period_view, stretch=1)
+        content_layout.addWidget(self._quality_view)
+        self._content_scroll = QScrollArea()
+        self._content_scroll.setObjectName("lightcurveContentScroll")
+        self._content_scroll.setWidgetResizable(True)
+        self._content_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._content_scroll.setWidget(content)
+        layout.addWidget(self._content_scroll, stretch=1)
 
     # -- public helpers (also used by the widget tests) ------------------------------
 
@@ -888,6 +907,12 @@ class LightcurvePage(QWidget):
     def lightcurve_view(self) -> LightcurveView:
         """The lightcurve panel (plot + per-frame table)."""
         return self._lightcurve_view
+
+    @property
+    def content_scroll(self) -> QScrollArea:
+        """The scroll area wrapping the page's panels (qa-smoke issue 02:
+        the page is taller than a normal window, so it scrolls)."""
+        return self._content_scroll
 
     @property
     def period_view(self) -> Any:

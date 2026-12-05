@@ -48,7 +48,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -207,7 +209,18 @@ class PhotometryPage(QWidget):
         for tab_id, title in PHOTOMETRY_TABS:
             self._tabs.addTab(pages[tab_id], title)
             self._tab_ids.append(tab_id)
-        layout.addWidget(self._tabs)
+        # qa-smoke issue 02: the page's natural height (~817 px) is taller
+        # than a normal window, so the tab widget lives in a vertical scroll
+        # area — the page scrolls at short window heights instead of
+        # clipping the current tab's bottom
+        self._tabs_scroll = QScrollArea()
+        self._tabs_scroll.setObjectName("photometryTabsScroll")
+        self._tabs_scroll.setWidgetResizable(True)
+        self._tabs_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._tabs_scroll.setWidget(self._tabs)
+        layout.addWidget(self._tabs_scroll, stretch=1)
 
     # -- public helpers (also used by the widget tests) ------------------------------
 
@@ -257,6 +270,12 @@ class PhotometryPage(QWidget):
     def tab_widget(self) -> QTabWidget:
         """The workflow tab widget."""
         return self._tabs
+
+    @property
+    def tabs_scroll(self) -> QScrollArea:
+        """The scroll area wrapping the tab widget (qa-smoke issue 02: the
+        page is taller than a normal window, so it scrolls)."""
+        return self._tabs_scroll
 
     @property
     def picker_widget(self) -> StarPickerView:
