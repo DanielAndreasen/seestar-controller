@@ -4,7 +4,7 @@
 
 **Blocked by:** None (ui-shell, seestar-link done).
 
-**Status:** ready-for-agent
+**Status:** implemented (merged to master)
 
 - [ ] `link/device.py`: `Device.set_dew_heater(on: bool)` + heater state on `DeviceState` (source: `.scratch/telemetry-research/findings.md` §2)
 - [ ] `link/mock_scope.py`: mock handles `pi_output_set2`/`pi_output_get2`/`get_setting.heater_enable`

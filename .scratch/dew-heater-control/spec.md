@@ -1,6 +1,6 @@
 # Spec: dew-heater-control
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented (merged to master)
 
 ## Problem Statement
 
