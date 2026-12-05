@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** ready-for-agent
+**Status:** implemented in a171dbc (merged to master)
 
 - [ ] Qt results view (table + scatter), star picker (click-to-pick on image), suggestions panel
 - [ ] Wired into `qt/views.py` build_view("photometry")
