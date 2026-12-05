@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** implemented in cc09792 on branch `wt/pyside6-10-panels` (local only, not merged)
+**Status:** implemented in cc09792 (merged to master)
 
 - [x] Qt night-timeline plot — `qt/visibility_view.py` (`TimelineCanvas` FigureCanvasQTAgg blitting the pure `render_timeline_png` PNG contain-fitted; `VisibilityView` with header Refresh/Export PNG (QFileDialog), plot|placeholder stack with the unset-site Open Settings action, suggested-order list + Apply button via the pure `apply_order`/`move` API; render on a worker thread with busy flag + render key committed at start and mid-render changes re-rendered; `_marshal` with `QTimer.singleShot(0, QApplication.instance(), cb)` + `try/except RuntimeError` destroyed-widget guard at every call site; listener removed on `destroyed`)
 - [x] Drift plot — `qt/astrometry_view.py` `DriftPlotView`/`DriftCanvas` (the ticket-05-deferred GTK `astrometry/view.py` DriftPlotView; pure `render_drift_png` PNG on a FigureCanvasQTAgg; session QComboBox, worker-thread Refresh with busy flag committed at start, Export PNG; same `_marshal`/teardown pattern over the pure `DriftController`)
