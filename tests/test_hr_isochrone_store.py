@@ -69,13 +69,13 @@ def test_store_exports_the_isochrone_api():
     assert issubclass(IsochroneStoreError, store.ProjectError)
 
 
-def test_fresh_project_is_v9_with_the_isochrone_params_table(project):
-    assert SCHEMA_VERSION == 9
-    assert project.db.execute("PRAGMA user_version").fetchone()[0] == 9
+def test_fresh_project_is_current_with_the_isochrone_params_table(project):
+    assert SCHEMA_VERSION == 10
+    assert project.db.execute("PRAGMA user_version").fetchone()[0] == 10
     assert "isochrone_params" in table_names(project.db)
     cols = [row[1] for row in project.db.execute("PRAGMA table_info(isochrone_params)")]
     assert cols == ["id", "age", "feh", "dist_mod", "updated_at"]
-    assert project.config["schema_version"] == 9
+    assert project.config["schema_version"] == 10
     # a fresh project has no params yet — a missing row is not an error
     assert isochrone_params(project) is None
 
@@ -219,7 +219,7 @@ def test_open_migrates_v8_project_creating_isochrone_params(root):
     conn.close()
 
     with open_project(project_dir) as p:
-        assert p.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
+        assert p.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
         assert "isochrone_params" in table_names(p.db)
         cols = [row[1] for row in p.db.execute("PRAGMA table_info(isochrone_params)")]
         assert cols == ["id", "age", "feh", "dist_mod", "updated_at"]
@@ -241,8 +241,8 @@ def test_migrate_db_8_to_9_creates_isochrone_params_and_is_idempotent(tmp_path):
         conn.execute("DROP TABLE isochrone_params")
         conn.execute("PRAGMA user_version=8")
     assert "isochrone_params" not in table_names(conn)
-    assert migrate_db(conn) == SCHEMA_VERSION == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate_db(conn) == SCHEMA_VERSION == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert "isochrone_params" in table_names(conn)
     # re-running the 8 -> 9 step on a db that already has the table is a no-op
     conn.execute("PRAGMA user_version=8")

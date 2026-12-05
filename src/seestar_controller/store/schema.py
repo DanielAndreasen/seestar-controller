@@ -126,6 +126,19 @@ Migration history:
   ``n_stars``, ``center_ra_deg``/``center_dec_deg``, and the full WCS as a
   JSON ``cards_json``). ``IF NOT EXISTS`` keeps the step idempotent, exactly
   like 3 -> 4.
+- **8 -> 9** — hr-diagram ticket 02: create the ``isochrone_params``
+  singleton table (the project's chosen PARSEC isochrone overlay parameters:
+  ``age``, ``feh``, ``dist_mod``, ``updated_at`` — no frame FK, the row
+  belongs to the whole project). ``IF NOT EXISTS`` keeps the step
+  idempotent, exactly like 3 -> 4.
+- **9 -> 10** — weather-logging ticket 01: create the ``weather_log`` table
+  (one row per logged weather observation of a session: ``session_id`` TEXT
+  FK with ``ON DELETE CASCADE`` — deleting the session deletes its weather
+  rows, ``utc`` the observation time as UTC ISO-8601, ``source``
+  ``'open-meteo'`` (API poll) or ``'manual'`` (hand entry), and
+  ``fields_json`` the observed fields as a JSON object) plus its
+  ``session_id`` and ``utc`` indexes. ``IF NOT EXISTS`` keeps the step
+  idempotent, exactly like 3 -> 4.
 
 :func:`initialize_db` creates the current schema by running the migrations
 on a fresh db (0 -> 1 -> ... -> :data:`SCHEMA_VERSION`).
@@ -139,7 +152,7 @@ from collections.abc import Callable
 from .errors import InvalidProjectError
 
 #: The schema version this build writes and supports.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 #: The tables every project database must have (checked on open).
 SCHEMA_TABLES = ("sessions", "frames", "stars", "measurements")
@@ -439,6 +452,35 @@ CREATE TABLE IF NOT EXISTS isochrone_params (
 )
 """
 
+#: The ``weather_log`` table DDL (v10, weather-logging ticket 01): one row per
+#: logged weather observation of a SESSION — ``session_id`` (TEXT, REFERENCES
+#: sessions ON DELETE CASCADE, so deleting the session deletes its weather
+#: rows), ``utc`` (the observation time as a UTC ISO-8601 string), ``source``
+#: (``'open-meteo'`` for an API poll, ``'manual'`` for a hand-entered row —
+#: the offline fallback) and ``fields_json`` (the observed fields as a JSON
+#: object, e.g. ``temperature_2m`` / ``relative_humidity_2m`` /
+#: ``wind_speed_10m`` / ... — see
+#: :data:`seestar_controller.weather.openmeteo.CURRENT_VARIABLES`).
+_WEATHER_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS weather_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    utc TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'open-meteo' CHECK (source IN ('open-meteo', 'manual')),
+    fields_json TEXT NOT NULL
+)
+"""
+
+#: The ``weather_log`` indexes (v10): per-session listings (the Observe tab's
+#: readout + the cadence check) go through ``session_id``, time-ordered
+#: listings through ``utc``.
+_WEATHER_LOG_SESSION_INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS idx_weather_log_session_id ON weather_log (session_id)"
+)
+_WEATHER_LOG_UTC_INDEX_DDL = (
+    "CREATE INDEX IF NOT EXISTS idx_weather_log_utc ON weather_log (utc)"
+)
+
 
 def _migrate_2_to_3(conn: sqlite3.Connection) -> None:
     """Migration step 2 -> 3 (image-enhance ticket 04): create the
@@ -534,6 +576,11 @@ MIGRATIONS: dict[int, tuple[MigrationStep, ...]] = {
     ),
     7: (_FRAME_WCS_DDL,),  # v7 -> v8: frame_wcs table (astrometry ticket 01)
     8: (_ISOCHRONE_PARAMS_DDL,),  # v8 -> v9: isochrone_params table (hr-diagram 02)
+    9: (  # v9 -> v10: weather_log table (weather-logging ticket 01)
+        _WEATHER_LOG_DDL,
+        _WEATHER_LOG_SESSION_INDEX_DDL,
+        _WEATHER_LOG_UTC_INDEX_DDL,
+    ),
 }
 
 

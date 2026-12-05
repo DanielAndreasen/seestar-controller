@@ -200,7 +200,9 @@ class QtObservePage(ObserveView):
       :class:`~seestar_controller.ui.state.AppState`; the timeline view reads
       the observing site from its live ``settings`` (a default ``AppState()``
       is created when omitted — it only resolves the settings path, no file
-      I/O);
+      I/O), and the Observe view's weather poll (weather-logging ticket 01)
+      reads the DEFAULT location's coordinates from the same live
+      ``settings`` (passed down as ``settings=lambda: state.settings``);
     - ``on_open_settings`` — an optional zero-arg callback forwarded to the
       timeline view's unset-site **Open Settings** button (the app window
       passes its ``open_settings`` method, so the button opens the settings
@@ -240,6 +242,9 @@ class QtObservePage(ObserveView):
             project=project,
             sections=(self._visibility_view, self._drift_plot),
             invoke_on_main=invoke_on_main,
+            # weather-logging ticket 01: the Observe view's weather poll
+            # resolves the default location from the live settings
+            settings=lambda: state.settings,
             **kwargs,
         )
         self._view_id = "observe"

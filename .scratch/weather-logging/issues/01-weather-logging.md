@@ -4,10 +4,10 @@
 
 **Blocked by:** None (project-store sessions done; default location from `.scratch/multi-location/` — if that lands later, fall back to current `site_*` settings).
 
-**Status:** ready-for-agent
+**Status:** implemented (branch wt/weather)
 
-- [ ] Pure weather module: Open-Meteo fetch (stdlib, injectable fetcher — no network in tests) + response parsing
-- [ ] `store/schema.py` + `store/`: `weather_log` table, log/list functions
-- [ ] 5-min poll while a session is open; manual log-now + manual entry fallback
-- [ ] Observe tab UI: latest weather readout
-- [ ] Tests: mocked fetch, parsing, cadence trigger, DB round-trip, offline path; full suite green; ty/ruff clean
+- [x] Pure weather module: Open-Meteo fetch (stdlib, injectable fetcher — no network in tests) + response parsing
+- [x] `store/schema.py` + `store/`: `weather_log` table, log/list functions
+- [x] 5-min poll while a session is open; manual log-now + manual entry fallback
+- [x] Observe tab UI: latest weather readout
+- [x] Tests: mocked fetch, parsing, cadence trigger, DB round-trip, offline path; full suite green; ty/ruff clean

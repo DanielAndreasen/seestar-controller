@@ -84,6 +84,22 @@ only place allowed to): it is never imported by the pure layer
   Both are scope-gated like the night controls (disabled while
   disconnected / offline), and the telemetry listener is removed from the
   device on destroy.
+- **Weather readout + logging** (weather-logging ticket 01) — a "Weather"
+  group under the Scope status: the live values of the last logged
+  observation (temperature, feels-like, humidity, wind + gusts, pressure,
+  cloud cover, precipitation, WMO conditions) plus a status line. While a
+  session is open in the current project, a 5-minute timer polls the
+  Open-Meteo current-weather API at the DEFAULT location's coordinates
+  (resolved from the live settings via
+  :meth:`~seestar_controller.visibility.site.Site.from_settings`, legacy
+  ``site_*`` fallback) and logs each sample into the project's
+  ``weather_log`` table (``session_id``, ``utc``, ``source``,
+  ``fields_json``) — the network fetch runs on a worker thread and lands
+  back via :meth:`_marshal`, where the db write happens on the main thread
+  (the sqlite connection is thread-affine). **Log now** forces a poll; **Manual
+  entry…** opens the offline fallback dialog that logs hand-entered values
+  with ``source='manual'``. The poll timer stops when the session closes and
+  on destroy.
 
 The widget re-renders on every
 :class:`~seestar_controller.observing.observe_controller.ObserveViewState`
@@ -96,7 +112,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -110,6 +126,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -136,8 +153,17 @@ from seestar_controller.observing.observe_controller import (
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.store.errors import SessionOpenError
 from seestar_controller.store.sessions import Session, get_open_session
+from seestar_controller.store.weather import SOURCE_MANUAL, WeatherRecord
 from seestar_controller.ui.connection import ConnectionStatus
 from seestar_controller.ui.mode import OFFLINE_PREVIEW_LABEL, OFFLINE_SCOPE_TOOLTIP
+from seestar_controller.visibility.site import Site
+from seestar_controller.weather import (
+    WEATHER_POLL_INTERVAL_S,
+    CurrentWeather,
+    Fetcher,
+    WeatherLogger,
+    weather_code_description,
+)
 
 from .queue_editor import QueueEditor
 from .session_log_dialog import SessionLogDialog
@@ -208,6 +234,40 @@ UNKNOWN_TEXT = "—"
 
 #: Value text while a telemetry poll is in flight.
 PENDING_TEXT = "…"
+
+#: Weather poll interval (milliseconds) while a session is open
+#: (weather-logging ticket 01): 5 min = 288 calls/day against Open-Meteo's
+#: free 10,000 calls/day tier (https://open-meteo.com/en/terms).
+WEATHER_POLL_INTERVAL_MS = 5 * 60 * 1000
+
+#: Title of the "Weather" group on the Observe tab (weather-logging ticket 01).
+WEATHER_GROUP_TITLE = "Weather"
+
+#: Tooltip of the weather "Log now" button (weather-logging ticket 01): poll
+#: Open-Meteo at the default location NOW and log the sample into the session.
+WEATHER_LOG_NOW_TOOLTIP = (
+    "Poll the current weather at the default location now and log it into the session"
+)
+
+#: Tooltip of the weather "Manual entry…" button (weather-logging ticket 01):
+#: the offline fallback — log hand-entered values into the session.
+WEATHER_MANUAL_TOOLTIP = "Log hand-entered weather values into the session (offline fallback)"
+
+#: The manual weather-entry dialog's fields: ``(label, API field name)`` —
+#: the same names the Open-Meteo poll stores in ``weather_log``
+#: (weather-logging ticket 01).
+_MANUAL_WEATHER_FIELDS: tuple[tuple[str, str], ...] = (
+    ("Temperature (°C)", "temperature_2m"),
+    ("Feels like (°C)", "apparent_temperature"),
+    ("Humidity (%)", "relative_humidity_2m"),
+    ("Wind (km/h)", "wind_speed_10m"),
+    ("Wind direction (°)", "wind_direction_10m"),
+    ("Wind gusts (km/h)", "wind_gusts_10m"),
+    ("Pressure (hPa)", "pressure_msl"),
+    ("Cloud cover (%)", "cloud_cover"),
+    ("Precipitation (mm)", "precipitation"),
+    ("Weather code", "weather_code"),
+)
 
 
 def _fmt_temp(value: float | None) -> str:
@@ -303,6 +363,61 @@ class _StaleSessionDialog(QDialog):
         layout.addWidget(buttons)
 
 
+class _ManualWeatherDialog(QDialog):
+    """The manual weather-entry dialog (weather-logging ticket 01 — the
+    offline fallback when the Open-Meteo poll cannot run): one line edit per
+    offered field (see :data:`_MANUAL_WEATHER_FIELDS`); empty fields are
+    omitted. :meth:`values` parses the entries to numbers and raises
+    :class:`ValueError` on a bad one (shown inline, the dialog stays open).
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Manual weather entry")
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self._edits: dict[str, QLineEdit] = {}
+        for label, name in _MANUAL_WEATHER_FIELDS:
+            edit = QLineEdit()
+            edit.setPlaceholderText(UNKNOWN_TEXT)
+            form.addRow(label, edit)
+            self._edits[name] = edit
+        layout.addLayout(form)
+        self._error = QLabel("")
+        self._error.setStyleSheet(_STATUS_STYLES["error"])
+        layout.addWidget(self._error)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _on_accept(self) -> None:
+        try:
+            self.values()
+        except ValueError as exc:
+            self._error.setText(str(exc))
+            return
+        self.accept()
+
+    def values(self) -> dict[str, float]:
+        """The entered fields as ``{api_name: number}`` (empty lines omitted);
+        raises :class:`ValueError` naming the offending label on a non-numeric
+        entry."""
+        result: dict[str, float] = {}
+        for label, name in _MANUAL_WEATHER_FIELDS:
+            text = self._edits[name].text().strip()
+            if not text:
+                continue
+            try:
+                value = float(text)
+            except ValueError:
+                raise ValueError(f"{label}: {text!r} is not a number") from None
+            result[name] = int(value) if name == "weather_code" else value
+        return result
+
+
 class ObserveView(QWidget):
     """The Observe view: queue editor + night controls on the left, live
     preview + queue progress on the right, driven by a pure
@@ -321,7 +436,20 @@ class ObserveView(QWidget):
       main thread (the app binds it to a zero-timer call);
     - ``show_toast`` — an optional ``show_toast(title)`` callable (the window
       passes its toast presenter); dew-heater / LP-filter RPC errors are
-      reported through it (fallback: the respective status label).
+      reported through it (fallback: the respective status label);
+    - ``settings`` — an optional ``settings() -> mapping`` callable (the app
+      page passes the live ``AppState.settings`); weather-logging ticket 01
+      resolves the DEFAULT location's coordinates from it
+      (:meth:`~seestar_controller.visibility.site.Site.from_settings`, with
+      the legacy ``site_*`` fallback) for the Open-Meteo poll;
+    - ``weather_fetcher`` — the injectable Open-Meteo fetcher
+      (:data:`seestar_controller.weather.Fetcher`; None = the real urllib
+      fetch — tests inject a fake, no network);
+    - ``weather_poll_interval_ms`` — the weather poll TIMER interval while a
+      session is open (default :data:`WEATHER_POLL_INTERVAL_MS` = 5 min);
+    - ``weather_interval_s`` — the cadence the logger enforces between two
+      samples of one session (default
+      :data:`seestar_controller.weather.WEATHER_POLL_INTERVAL_S` = 300 s).
     """
 
     def __init__(
@@ -333,6 +461,10 @@ class ObserveView(QWidget):
         sections: tuple[QWidget, ...] = (),
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
         show_toast: ShowToast | None = None,
+        settings: Callable[[], Mapping[str, Any]] | None = None,
+        weather_fetcher: Fetcher | None = None,
+        weather_poll_interval_ms: int = WEATHER_POLL_INTERVAL_MS,
+        weather_interval_s: float = WEATHER_POLL_INTERVAL_S,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -397,6 +529,23 @@ class ObserveView(QWidget):
         self._telemetry_timer = QTimer(self)
         self._telemetry_timer.setInterval(TELEMETRY_POLL_INTERVAL_MS)
         self._telemetry_timer.timeout.connect(self._on_telemetry_poll_tick)
+        #: weather-logging ticket 01: the settings callable (resolves the
+        #: default location's coordinates for the Open-Meteo poll), the
+        #: injectable weather fetcher (None = the real urllib fetch; tests
+        #: inject a fake — no network), the last logged weather record + the
+        #: parsed API weather, whether a poll is in flight on a worker
+        #: thread, the session the poll timer runs for, and the poll timer
+        #: itself (5 min while a session is open)
+        self._settings = settings
+        self._weather_fetcher = weather_fetcher
+        self._weather_interval_s = float(weather_interval_s)
+        self._weather_record: WeatherRecord | None = None
+        self._weather: CurrentWeather | None = None
+        self._weather_pending = False
+        self._weather_session: str | None = None
+        self._weather_timer = QTimer(self)
+        self._weather_timer.setInterval(weather_poll_interval_ms)
+        self._weather_timer.timeout.connect(self._on_weather_poll_tick)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -554,6 +703,49 @@ class ObserveView(QWidget):
         status_form.addRow("Tilt", self._tilt_value)
         left_layout.addWidget(status_group)
         self._scope_status_group = status_group
+
+        # "Weather" area (weather-logging ticket 01): the live readout of the
+        # last logged observation (Open-Meteo polled every 5 min while a
+        # session is open) + "Log now" + the manual-entry offline fallback
+        weather_group = QGroupBox(WEATHER_GROUP_TITLE)
+        weather_form = QFormLayout(weather_group)
+        self._weather_temp_value = QLabel(UNKNOWN_TEXT)
+        self._weather_feels_value = QLabel(UNKNOWN_TEXT)
+        self._weather_humidity_value = QLabel(UNKNOWN_TEXT)
+        self._weather_wind_value = QLabel(UNKNOWN_TEXT)
+        self._weather_gusts_value = QLabel(UNKNOWN_TEXT)
+        self._weather_pressure_value = QLabel(UNKNOWN_TEXT)
+        self._weather_cloud_value = QLabel(UNKNOWN_TEXT)
+        self._weather_precip_value = QLabel(UNKNOWN_TEXT)
+        self._weather_conditions_value = QLabel(UNKNOWN_TEXT)
+        weather_form.addRow("Temperature", self._weather_temp_value)
+        weather_form.addRow("Feels like", self._weather_feels_value)
+        weather_form.addRow("Humidity", self._weather_humidity_value)
+        weather_form.addRow("Wind", self._weather_wind_value)
+        weather_form.addRow("Gusts", self._weather_gusts_value)
+        weather_form.addRow("Pressure", self._weather_pressure_value)
+        weather_form.addRow("Cloud cover", self._weather_cloud_value)
+        weather_form.addRow("Precipitation", self._weather_precip_value)
+        weather_form.addRow("Conditions", self._weather_conditions_value)
+        left_layout.addWidget(weather_group)
+        self._weather_group = weather_group
+
+        weather_buttons = QHBoxLayout()
+        self._weather_log_button = QPushButton("Log now")
+        self._weather_log_button.setToolTip(WEATHER_LOG_NOW_TOOLTIP)
+        self._weather_log_button.clicked.connect(self._on_log_now_clicked)
+        self._weather_log_button.setEnabled(False)
+        self._weather_manual_button = QPushButton("Manual entry…")
+        self._weather_manual_button.setToolTip(WEATHER_MANUAL_TOOLTIP)
+        self._weather_manual_button.clicked.connect(self._on_manual_weather_clicked)
+        self._weather_manual_button.setEnabled(False)
+        weather_buttons.addWidget(self._weather_log_button)
+        weather_buttons.addWidget(self._weather_manual_button)
+        self._weather_status = QLabel("")
+        self._weather_status.setWordWrap(True)
+        self._weather_status.setStyleSheet(_STATUS_STYLES["dim"])
+        weather_buttons.addWidget(self._weather_status, stretch=1)
+        left_layout.addLayout(weather_buttons)
 
         self._status_label = QLabel("")
         self._status_label.setWordWrap(True)
@@ -756,6 +948,49 @@ class ObserveView(QWidget):
             "tilt": self._tilt_value.text(),
         }
 
+    def weather_group(self) -> QGroupBox:
+        """The "Weather" group box (weather-logging ticket 01)."""
+        return self._weather_group
+
+    def weather_rows(self) -> dict[str, str]:
+        """The Weather row labels -> their current text (test helper)."""
+        return {
+            "temperature": self._weather_temp_value.text(),
+            "feels_like": self._weather_feels_value.text(),
+            "humidity": self._weather_humidity_value.text(),
+            "wind": self._weather_wind_value.text(),
+            "gusts": self._weather_gusts_value.text(),
+            "pressure": self._weather_pressure_value.text(),
+            "cloud_cover": self._weather_cloud_value.text(),
+            "precipitation": self._weather_precip_value.text(),
+            "conditions": self._weather_conditions_value.text(),
+        }
+
+    def weather_status_label(self) -> QLabel:
+        """The weather status line (last-logged time / poll failure)."""
+        return self._weather_status
+
+    def log_weather_button(self) -> QPushButton:
+        """The weather "Log now" button (force a poll + log)."""
+        return self._weather_log_button
+
+    def manual_weather_button(self) -> QPushButton:
+        """The weather "Manual entry…" button (offline fallback)."""
+        return self._weather_manual_button
+
+    def weather_timer(self) -> QTimer:
+        """The weather poll timer (runs while a session is open)."""
+        return self._weather_timer
+
+    def weather(self) -> CurrentWeather | None:
+        """The last polled Open-Meteo weather (None until the first poll or
+        after a manual entry)."""
+        return self._weather
+
+    def weather_record(self) -> WeatherRecord | None:
+        """The last logged ``weather_log`` record (poll or manual entry)."""
+        return self._weather_record
+
     @property
     def preview_label(self) -> QLabel:
         return self._preview_label
@@ -922,6 +1157,26 @@ class ObserveView(QWidget):
         else:
             self._telemetry_timer.stop()
 
+        # weather (weather-logging ticket 01): while a session is open in
+        # the current project the poll timer runs (5 min) and the first
+        # sample is fetched immediately; the fetch itself goes to a worker
+        # thread (the network must not block the main loop) and lands back
+        # via _marshal. Weather is scope-independent, so it is NOT gated on
+        # the connection — only on an open session + a project.
+        if state.session is not None and self._weather_project() is not None:
+            if self._weather_session != state.session:
+                self._weather_session = state.session
+                if not self._weather_pending:
+                    self._fetch_weather(force=False)
+            self._weather_timer.start()
+            self._weather_log_button.setEnabled(True)
+            self._weather_manual_button.setEnabled(True)
+        else:
+            self._weather_session = None
+            self._weather_timer.stop()
+            self._weather_log_button.setEnabled(False)
+            self._weather_manual_button.setEnabled(False)
+
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and
         # the final frames download.
@@ -971,10 +1226,12 @@ class ObserveView(QWidget):
 
     def _on_destroyed(self, *_args: Any) -> None:
         """Teardown: stop observing the controller (the GTK original removed
-        its listener on destroy) and stop the telemetry poll + remove the
-        telemetry listener from the device — a destroyed widget must not
-        receive further controller/device notifications."""
+        its listener on destroy) and stop the telemetry + weather polls and
+        remove the telemetry listener from the device — a destroyed widget
+        must not receive further controller/device notifications or fire
+        timers."""
         self._telemetry_timer.stop()
+        self._weather_timer.stop()
         self._unregister_telemetry_listener()
         self._controller.remove_listener(self._on_state)
 
@@ -1384,6 +1641,184 @@ class ObserveView(QWidget):
             self._set_heater_power_slider(heater.value)
         self._render_heater_power()
 
+    # -- weather (weather-logging ticket 01) ---------------------------------------------
+
+    def _weather_project(self) -> Any | None:
+        """The project whose db receives the weather rows: the constructor's
+        ``project``, else the controller's."""
+        if self._project is not None:
+            return self._project
+        return getattr(self._controller, "project", None)
+
+    def _weather_coords(self) -> tuple[float, float, float] | None:
+        """The DEFAULT location's ``(latitude, longitude, elevation_m)`` from
+        the live settings — :meth:`Site.from_settings` resolves the
+        ``default_location`` entry (multi-location ticket 01) and falls back
+        to the legacy flat ``site_*`` keys. None when no settings callable was
+        given or the location is unset/invalid (the status line says so)."""
+        if self._settings is None:
+            return None
+        try:
+            site = Site.from_settings(self._settings())
+        except Exception:
+            logger.debug("weather: no usable default location in settings", exc_info=True)
+            return None
+        return site.latitude_deg, site.longitude_deg, site.elevation_m
+
+    def _on_weather_poll_tick(self) -> None:
+        """The poll timer fired while a session is open: poll (cadence-
+        guarded) on a worker thread — the RPC must not block the main loop."""
+        if self._weather_pending or self._weather_session is None:
+            return
+        self._fetch_weather(force=False)
+
+    def _on_log_now_clicked(self) -> None:
+        """The "Log now" button: force a poll + log right now, bypassing the
+        5-minute cadence."""
+        if self._weather_pending or self._weather_session is None:
+            return
+        self._fetch_weather(force=True)
+
+    def _fetch_weather(self, *, force: bool) -> None:
+        """Poll the current weather at the default location and log it into
+        the open session's ``weather_log``. The NETWORK fetch runs on a
+        WORKER thread (it must not block the main loop); the db write runs on
+        the MAIN thread (the sqlite connection is thread-affine — the same
+        constraint the other controllers handle with their ``_call_store``),
+        marshalled through :meth:`_marshal`. ``force`` bypasses the cadence
+        (the "Log now" button); a cadence tick is skipped when not due."""
+        project = self._weather_project()
+        session_id = self._weather_session
+        coords = self._weather_coords()
+        if project is None or session_id is None:
+            return
+        if coords is None:
+            self._set_weather_status("set a location in Settings to log weather", error=True)
+            return
+        latitude, longitude, elevation_m = coords
+        weather_logger = WeatherLogger(
+            project, fetcher=self._weather_fetcher, interval_s=self._weather_interval_s
+        )
+        if not force and not weather_logger.due(session_id):
+            return  # cadence: the latest row is still fresh
+        self._weather_pending = True
+
+        def work() -> None:
+            weather = None
+            error: BaseException | None = None
+            try:
+                weather = weather_logger.fetch_now(
+                    latitude, longitude, elevation_m=elevation_m
+                )
+            except Exception as exc:  # noqa: BLE001 - handled on the main thread
+                error = exc
+            self._marshal(lambda: self._on_weather_read(weather_logger, session_id, weather, error))
+
+        threading.Thread(target=work, name="seestar-qt-weather-poll", daemon=True).start()
+
+    def _on_weather_read(
+        self,
+        weather_logger: WeatherLogger,
+        session_id: str,
+        weather: CurrentWeather | None,
+        error: BaseException | None,
+    ) -> None:
+        """The async weather fetch landed (main thread): log the sample into
+        the db HERE (thread-affine), update the readout; an error keeps the
+        last known values and shows the failure in the weather status line."""
+        self._weather_pending = False
+        if error is not None or weather is None:
+            if error is not None:
+                logger.debug("weather poll failed", exc_info=error)
+                self._set_weather_status(f"weather poll failed: {error}", error=True)
+            return
+        try:
+            record = weather_logger.log_sample(session_id, weather)
+        except Exception as exc:
+            logger.debug("weather log write failed", exc_info=exc)
+            self._set_weather_status(f"could not log: {exc}", error=True)
+            return
+        self._weather_record = record
+        self._weather = weather
+        self._render_weather()
+        suffix = " (manual)" if record.source == SOURCE_MANUAL else ""
+        self._set_weather_status(f"logged {record.utc}{suffix}", error=False)
+
+    def _on_manual_weather_clicked(self) -> None:
+        """The "Manual entry…" button (the offline fallback): the dialog's
+        values are logged into the open session with ``source='manual'`` — a
+        fast local db write, so it runs inline on the main thread."""
+        session_id = self._weather_session
+        project = self._weather_project()
+        if session_id is None or project is None:
+            return
+        dialog = _ManualWeatherDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        fields = dialog.values()
+        try:
+            record = WeatherLogger(
+                project, fetcher=self._weather_fetcher, interval_s=self._weather_interval_s
+            ).log_manual(session_id, fields)
+        except Exception as exc:
+            logger.debug("manual weather entry failed", exc_info=exc)
+            self._set_weather_status(f"could not log: {exc}", error=True)
+            return
+        self._weather_record = record
+        self._weather = None
+        self._render_weather()
+        self._set_weather_status(f"logged {record.utc} (manual)", error=False)
+
+    def _weather_field(self, name: str) -> float | None:
+        """One field of the last logged record (Open-Meteo API name), as a
+        float — None when there is no record or the field is absent."""
+        if self._weather_record is None:
+            return None
+        value = self._weather_record.fields.get(name)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
+
+    def _render_weather(self) -> None:
+        """The Weather rows from the last logged record (API poll or manual
+        entry — both store the Open-Meteo field names)."""
+        self._weather_temp_value.setText(_fmt_temp(self._weather_field("temperature_2m")))
+        self._weather_feels_value.setText(
+            _fmt_temp(self._weather_field("apparent_temperature"))
+        )
+        self._weather_humidity_value.setText(
+            _fmt_percent(self._weather_field("relative_humidity_2m"))
+        )
+        wind = self._weather_field("wind_speed_10m")
+        direction = self._weather_field("wind_direction_10m")
+        if wind is not None and direction is not None:
+            wind_text = f"{wind:g} km/h from {direction:g}°"
+        elif wind is not None:
+            wind_text = f"{wind:g} km/h"
+        else:
+            wind_text = UNKNOWN_TEXT
+        self._weather_wind_value.setText(wind_text)
+        gusts = self._weather_field("wind_gusts_10m")
+        self._weather_gusts_value.setText(
+            f"{gusts:g} km/h" if gusts is not None else UNKNOWN_TEXT
+        )
+        pressure = self._weather_field("pressure_msl")
+        self._weather_pressure_value.setText(
+            f"{pressure:g} hPa" if pressure is not None else UNKNOWN_TEXT
+        )
+        self._weather_cloud_value.setText(_fmt_percent(self._weather_field("cloud_cover")))
+        precip = self._weather_field("precipitation")
+        self._weather_precip_value.setText(
+            f"{precip:g} mm" if precip is not None else UNKNOWN_TEXT
+        )
+        code = self._weather_record.fields.get("weather_code") if self._weather_record else None
+        self._weather_conditions_value.setText(weather_code_description(code))
+
+    def _set_weather_status(self, text: str, *, error: bool) -> None:
+        """The weather status line (last-logged time / poll failure)."""
+        self._weather_status.setText(text)
+        self._weather_status.setStyleSheet(_STATUS_STYLES["error" if error else "dim"])
+        self._weather_status.setProperty("error", error)
 
     # -- button handlers -----------------------------------------------------------------
 

@@ -109,6 +109,7 @@ include = [
     "tests/test_qt_shell_widgets.py",
     "tests/test_qt_ui_chrome_widgets.py",
     "tests/test_qt_visibility_widgets.py",
+    "tests/test_qt_weather_widgets.py",
 ]
 [tool.ty.overrides.rules]
 import-not-found = "ignore"

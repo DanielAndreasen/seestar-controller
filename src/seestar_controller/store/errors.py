@@ -98,3 +98,10 @@ class IsochroneStoreError(ProjectError):
     """The project's isochrone overlay parameters could not be saved or read
     (see :mod:`.isochrone`): a parameter value is invalid (non-numeric,
     non-finite, or out of range), or the stored row is corrupt."""
+
+
+class WeatherStoreError(ProjectError):
+    """A weather-log row could not be saved or read (see :mod:`.weather`):
+    the session FK does not exist, the ``utc`` timestamp is not ISO-8601, the
+    ``source`` is unknown, a field value is not a JSON scalar (or is a
+    non-finite number), or a stored row is corrupt."""

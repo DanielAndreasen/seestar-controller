@@ -102,6 +102,17 @@ Pure Python, no GTK, no link (module boundary per
   excluded points omitted unless ``include_excluded=True``), the default
   file name :data:`~.csv_export.CSV_FILE`, and the header columns
   :data:`~.csv_export.CSV_HEADER`
+- :mod:`.weather` — the weather log (weather-logging ticket 01): one row per
+  logged observation of a session in the ``weather_log`` table (migration
+  9 -> 10): :func:`~.weather.log_weather` (validated append of one row —
+  ``session_id`` FK, ``utc``, ``source`` ``'open-meteo'``/``'manual'``,
+  ``fields`` as a JSON object — in one db transaction),
+  :func:`~.weather.weather_for_session` (one session's rows by ``utc``),
+  :func:`~.weather.latest_weather` (the newest row, None when none),
+  :func:`~.weather.weather_log` (all rows by ``utc``), the
+  :class:`~.weather.WeatherRecord` record, the source constants
+  :data:`~.weather.SOURCE_OPEN_METEO` / :data:`~.weather.SOURCE_MANUAL` /
+  :data:`~.weather.SOURCES`, and :class:`~.errors.WeatherStoreError`
 
 Module boundary (see ``.scratch/project-store/spec.md``): nothing in this
 package imports GTK or :mod:`seestar_controller.link`.
@@ -132,6 +143,7 @@ from .errors import (
     SessionOpenError,
     StarPickError,
     WcsStoreError,
+    WeatherStoreError,
 )
 from .frames import (
     ENHANCED_DIR,
@@ -211,6 +223,16 @@ from .stars import (
     save_star_picks,
 )
 from .wcs import FrameWcs, list_solved_frames, load_frame_wcs, save_frame_wcs
+from .weather import (
+    SOURCE_MANUAL,
+    SOURCE_OPEN_METEO,
+    SOURCES,
+    WeatherRecord,
+    latest_weather,
+    log_weather,
+    weather_for_session,
+    weather_log,
+)
 
 __all__ = [
     "CSV_FILE",
@@ -235,6 +257,9 @@ __all__ = [
     "ROLE_TARGET",
     "SCHEMA_TABLES",
     "SCHEMA_VERSION",
+    "SOURCES",
+    "SOURCE_MANUAL",
+    "SOURCE_OPEN_METEO",
     "STACKS_DIR",
     "STAR_PICK_FIELDS",
     "SUBS_DIR",
@@ -267,6 +292,8 @@ __all__ = [
     "StarPick",
     "StarPickError",
     "WcsStoreError",
+    "WeatherRecord",
+    "WeatherStoreError",
     "add_measurement",
     "clear_session_measurements",
     "close_session",
@@ -280,6 +307,7 @@ __all__ = [
     "get_open_session",
     "initialize_db",
     "isochrone_params",
+    "latest_weather",
     "lightcurve",
     "list_crossmatched_stacks",
     "list_frames",
@@ -291,6 +319,7 @@ __all__ = [
     "load_frame_wcs",
     "load_preset",
     "load_star_picks",
+    "log_weather",
     "measurements_for_frame",
     "migrate_db",
     "normalize_kind",
@@ -310,4 +339,6 @@ __all__ = [
     "start_session",
     "store_frame",
     "utc_now_iso",
+    "weather_for_session",
+    "weather_log",
 ]
