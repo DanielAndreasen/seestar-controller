@@ -29,6 +29,9 @@ plan-queue entries):
   sun crossing −18° downwards) and end (morning dawn, crossing upwards) as
   :class:`TwilightTimes`; ``None`` when the sun never reaches −18° that
   night (polar day/night);
+- :func:`sun_rise_set` — the sunset/sunrise (sun crossing the horizon 0°)
+  as :class:`SunRiseSet`; the morning ``sunrise`` is the planning-mode
+  sunrise limit (the scope must not observe past it);
 - :func:`moon_track` — the moon's altitude/azimuth over the night plus the
   illuminated fraction (phase) from the sun–moon elongation, as
   :class:`MoonTrack`;
@@ -71,6 +74,9 @@ iers.conf.auto_download = False
 
 #: Sun altitude marking astronomical twilight, in degrees (IAU convention).
 ASTRO_TWILIGHT_ALT_DEG = -18.0
+
+#: Sun altitude marking sunrise/sunset (the horizon), in degrees.
+SUN_HORIZON_ALT_DEG = 0.0
 
 #: Default obstime-grid step, in minutes.
 DEFAULT_STEP_MINUTES = 5.0
@@ -313,29 +319,26 @@ def _refine_crossing(
     return t_lo + (t_hi - t_lo) / 2
 
 
-def twilight_times(site: Site | Mapping[str, Any], night: Any) -> TwilightTimes:
-    """The astronomical twilight start/end of the night at the site.
+def _sun_altitude_crossings(
+    site: Site, night: datetime.date, alt_deg: float
+) -> tuple[tuple[Time, bool], ...]:
+    """Every crossing of the sun's altitude through ``alt_deg`` within the
+    night window, as ``(time, going_down)`` pairs in time order.
 
     The sun's altitude is sampled on a 1-minute grid over the night window;
-    every crossing of :data:`ASTRO_TWILIGHT_ALT_DEG` (−18°) is refined by
-    bisection. The first downward crossing is the evening dusk
-    (``astro_start``), the first upward crossing the morning dawn
-    (``astro_end``); both are ``None`` when the sun never reaches −18° that
-    night.
+    every sign change of ``alt - alt_deg`` is refined by bisection
+    (:func:`_refine_crossing`). ``going_down`` marks a downward crossing
+    (dusk side), else an upward one (dawn side).
     """
-    site = _as_site(site)
-    night = _as_night(night)
     grid = night_grid(site, night, _TWILIGHT_GRID_MINUTES)
     frame = AltAz(obstime=grid, location=site.location)
     sun_alt = get_body("sun", grid, site.location).transform_to(frame).alt.to_value(u.deg)
-    f = sun_alt - ASTRO_TWILIGHT_ALT_DEG
-    target = ASTRO_TWILIGHT_ALT_DEG
+    f = sun_alt - alt_deg
 
     def sun_offset(t: Time) -> float:
-        return _sun_alt_deg(t, site) - target
+        return _sun_alt_deg(t, site) - alt_deg
 
-    astro_start: Time | None = None
-    astro_end: Time | None = None
+    crossings: list[tuple[Time, bool]] = []
     for i in range(len(grid) - 1):
         f_lo, f_hi = float(f[i]), float(f[i + 1])
         if f_lo == 0.0:
@@ -345,12 +348,74 @@ def twilight_times(site: Site | Mapping[str, Any], night: Any) -> TwilightTimes:
             going_down = f_lo > 0.0
         else:
             continue
+        crossings.append((crossing, going_down))
+    return tuple(crossings)
+
+
+def twilight_times(site: Site | Mapping[str, Any], night: Any) -> TwilightTimes:
+    """The astronomical twilight start/end of the night at the site.
+
+    Every crossing of :data:`ASTRO_TWILIGHT_ALT_DEG` (−18°) is found on the
+    1-minute night grid and refined by bisection
+    (:func:`_sun_altitude_crossings`). The first downward crossing is the
+    evening dusk (``astro_start``), the first upward crossing the morning
+    dawn (``astro_end``); both are ``None`` when the sun never reaches −18°
+    that night.
+    """
+    site = _as_site(site)
+    night = _as_night(night)
+    crossings = _sun_altitude_crossings(site, night, ASTRO_TWILIGHT_ALT_DEG)
+    astro_start: Time | None = None
+    astro_end: Time | None = None
+    for crossing, going_down in crossings:
         if going_down:
             if astro_start is None:
                 astro_start = crossing
         elif astro_end is None:
             astro_end = crossing
     return TwilightTimes(night=night, astro_start=astro_start, astro_end=astro_end)
+
+
+# --- sunrise / sunset ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SunRiseSet:
+    """The sunrise/sunset of one night at the site (the sun crossing the
+    horizon, :data:`SUN_HORIZON_ALT_DEG` = 0°).
+
+    - ``night`` — the night date (local date at the site);
+    - ``sunset`` — evening sunset: the sun crossing 0° downwards (an astropy
+      :class:`~astropy.time.Time`, UTC), or ``None`` when the sun never
+      crosses 0° within the night window (polar day/night);
+    - ``sunrise`` — morning sunrise: the sun crossing 0° upwards, or ``None``
+      likewise. This is the planning-mode sunrise limit: the scope must not
+      observe past it.
+    """
+
+    night: datetime.date
+    sunset: Time | None
+    sunrise: Time | None
+
+
+def sun_rise_set(site: Site | Mapping[str, Any], night: Any) -> SunRiseSet:
+    """The sunset/sunrise of the night at the site (sun altitude crossing
+    :data:`SUN_HORIZON_ALT_DEG` = 0°), found like :func:`twilight_times` via
+    :func:`_sun_altitude_crossings`. The first downward crossing is
+    ``sunset``, the first upward crossing ``sunrise``; both ``None`` on a
+    polar day/night."""
+    site = _as_site(site)
+    night = _as_night(night)
+    crossings = _sun_altitude_crossings(site, night, SUN_HORIZON_ALT_DEG)
+    sunset: Time | None = None
+    sunrise: Time | None = None
+    for crossing, going_down in crossings:
+        if going_down:
+            if sunset is None:
+                sunset = crossing
+        elif sunrise is None:
+            sunrise = crossing
+    return SunRiseSet(night=night, sunset=sunset, sunrise=sunrise)
 
 
 # --- moon ------------------------------------------------------------------------------

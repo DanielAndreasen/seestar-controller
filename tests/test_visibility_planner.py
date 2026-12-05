@@ -68,9 +68,11 @@ from seestar_controller.visibility import (
     ASTRO_TWILIGHT_ALT_DEG,
     DEFAULT_STEP_MINUTES,
     SITE_SETTINGS_KEYS,
+    SUN_HORIZON_ALT_DEG,
     AltitudeCurve,
     MoonTrack,
     Site,
+    SunRiseSet,
     TwilightTimes,
     VisibilityError,
     altitude_curves,
@@ -79,6 +81,7 @@ from seestar_controller.visibility import (
     night_grid,
     night_window,
     suggest_order,
+    sun_rise_set,
     twilight_times,
 )
 
@@ -542,6 +545,60 @@ def test_twilight_times_polar_day_are_none():
     # midnight sun: the sun never reaches -18 deg -> no astronomical twilight
     tw = twilight_times(tromso, datetime.date(2025, 6, 15))
     assert tw.astro_start is None and tw.astro_end is None
+
+
+# --- sunrise / sunset (planning-mode sunrise limit, ticket 01) -----------------------------
+
+
+def test_sun_rise_set_matches_astropy_reference_within_a_minute():
+    rs = sun_rise_set(MUNICH, NIGHT)
+    assert isinstance(rs, SunRiseSet)
+    assert rs.night == NIGHT
+    assert rs.sunset is not None and rs.sunrise is not None
+    # dense-grid reference recomputation (independent of the bisection)
+    start, end = night_window(MUNICH, NIGHT)
+    grid = start + np.arange(24 * 60 + 1) * u.min
+    frame = AltAz(obstime=grid, location=MUNICH.location)
+    sun_alt = get_body("sun", grid, MUNICH.location).transform_to(frame).alt.to_value(u.deg)
+    f = sun_alt - SUN_HORIZON_ALT_DEG
+    down = [i for i in range(len(grid) - 1) if f[i] > 0 >= f[i + 1] or (f[i] == 0 and f[i + 1] < 0)]
+    up = [i for i in range(len(grid) - 1) if f[i] < 0 <= f[i + 1] or (f[i] == 0 and f[i + 1] > 0)]
+    assert down and up
+    ref_sunset = grid[down[0]]
+    ref_sunrise = grid[up[0]]
+    assert abs((rs.sunset - ref_sunset).to_value(u.s)) < 60.0
+    assert abs((rs.sunrise - ref_sunrise).to_value(u.s)) < 60.0
+    # ordering inside the night window + the sun exactly at 0 deg at both
+    assert start < rs.sunset < rs.sunrise < end
+    for t in (rs.sunset, rs.sunrise):
+        frame_t = AltAz(obstime=t, location=MUNICH.location)
+        alt = get_body("sun", t, MUNICH.location).transform_to(frame_t).alt.to_value(u.deg)
+        assert alt == pytest.approx(SUN_HORIZON_ALT_DEG, abs=1e-6)
+    # local rendering: Munich 2025-03-20 evening ~18:13 CET, morning ~06:07 CET
+    assert MUNICH.local_time(rs.sunset).hour == 18
+    assert MUNICH.local_time(rs.sunrise).hour == 6
+
+
+def test_sun_rise_set_polar_day_and_polar_night_are_none():
+    tromso = Site(69.6492, 18.9553, 0.0, "Europe/Oslo")
+    # midnight sun (June): the sun never crosses 0 deg downwards/upwards
+    rs = sun_rise_set(tromso, datetime.date(2025, 6, 15))
+    assert rs.sunset is None and rs.sunrise is None
+    # polar night (December): likewise — planning mode gets no sunrise limit
+    rs = sun_rise_set(tromso, datetime.date(2025, 12, 15))
+    assert rs.sunset is None and rs.sunrise is None
+
+
+def test_sun_rise_set_accepts_settings_mapping():
+    settings = {
+        "locations": [
+            {"name": "home", "latitude": 48.1373, "longitude": 11.5755, "elevation_m": 520.0,
+             "timezone": "Europe/Berlin"}
+        ],
+        "default_location": "home",
+    }
+    rs = sun_rise_set(settings, NIGHT)
+    assert rs.sunrise is not None
 
 
 def test_twilight_times_accept_settings_mapping():

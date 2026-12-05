@@ -71,7 +71,7 @@ from seestar_controller.observing import (
 OBSERVING_PACKAGE_DIR = Path(observing.__file__).resolve().parent
 
 #: The pure observing modules — no ``gi`` import allowed (subprocess-enforced).
-PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller")
+PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller", "planning")
 
 #: The executor-layer observing modules — no ``gi`` allowed, but they DO import
 #: the link + store (that is the point of the executor); exported lazily.
@@ -79,7 +79,7 @@ PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller")
 #: notification controllers (pure, gi-free) — still no ``gi``. ``capture``
 #: (ticket 04) imports the link frames + store frames/sessions + ui
 #: notifications — still no ``gi``.
-EXECUTOR_OBSERVING_MODULES = ("executor", "observe_controller", "capture")
+EXECUTOR_OBSERVING_MODULES = ("executor", "observe_controller", "capture", "plan_runner")
 
 #: Since pyside6-migration ticket 11 there are NO widget modules left in this
 #: package (the GTK queue_editor / observe_view / report_panel /
@@ -755,6 +755,19 @@ def test_public_api_is_exported_from_package():
         "MOSAIC_MAX_DEG",
         "DEFAULT_EXPOSURE_S",
         "DEFAULT_GAIN",
+        # planning mode (ticket 01: per-entry duration + schedule core)
+        "DEFAULT_DURATION_S",
+        "format_duration",
+        "plan_schedule",
+        "SchedulePlan",
+        "PlannedJob",
+        "SLEW_OVERHEAD_S",
+        "JOB_OK",
+        "JOB_SHORTENED",
+        "JOB_DROPPED",
+        "JOB_STATUSES",
+        "format_clock",
+        "sunrise_for",
     ):
         assert name in observing.__all__, name
         assert hasattr(observing, name), name

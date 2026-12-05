@@ -8,6 +8,7 @@ Canonical vocabulary for the Seestar Controller project. No implementation detai
 - **Sub-frame** — one individual exposure frame (10 s, linear, unstretched). The unit of photometry.
 - **Stack** — the stacked FITS image the scope produces. Used for preview/enhancement, not for photometry.
 - **Plan (queue)** — the ordered list of targets for one night.
+- **Planning mode** — the plan as a timed job schedule: every queue entry carries a per-job duration, each job gets an estimated start→end clock time from the editable plan start (default now) plus a fixed per-job slew overhead, the schedule is clamped at the sunrise of the default location (jobs past sunrise shortened/dropped with a warning), and execution is app-orchestrated (per job goto → entry exposure/gain → stack for the duration → next, hard-stopped at sunrise) ending with park → `ScopeHome` → power off (`pi_shutdown`).
 - **Project** — an on-disk observing campaign for one target: a directory holding its database, frames, stacks, and lightcurve. Accumulates across nights.
 - **Session** — one night's observing run within a project.
 - **Target star** — the (usually variable) star whose brightness is monitored.

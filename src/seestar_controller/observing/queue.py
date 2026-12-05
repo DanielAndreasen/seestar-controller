@@ -75,6 +75,10 @@ DEFAULT_EXPOSURE_S = 10.0
 DEFAULT_GAIN = 50
 #: Default mosaic: off.
 DEFAULT_MOSAIC: Mosaic = False
+#: Default per-entry duration (planning mode): ``None`` = no time limit —
+#: the entry stacks until skip/stop (the classic queue behaviour; planning
+#: mode sets an explicit duration per job).
+DEFAULT_DURATION_S: float | None = None
 
 
 class QueueError(ValueError):
@@ -139,6 +143,21 @@ def describe_mosaic(mosaic: Mosaic) -> str:
     return f"mosaic {pan:g}°×{tilt:g}°"
 
 
+def format_duration(duration_s: float | None) -> str:
+    """Human-readable job duration for a planning row: ``"—"`` when unset
+    (no time limit), ``"45 s"`` under a minute, ``"90 min"`` under an hour,
+    ``"4.5 h"`` above (planning-mode durations, GLOSSARY: **Planning mode**)."""
+    if duration_s is None:
+        return "—"
+    seconds = float(duration_s)
+    if seconds < 60.0:
+        return f"{seconds:g} s"
+    minutes = seconds / 60.0
+    if minutes < 60.0:
+        return f"{minutes:g} min"
+    return f"{minutes / 60.0:g} h"
+
+
 @dataclass(frozen=True)
 class QueueEntry:
     """One queued target of tonight's plan.
@@ -151,7 +170,9 @@ class QueueEntry:
     - ``mosaic`` — :data:`Mosaic` (bool or ``(pan, tilt)`` degrees);
     - ``exposure_s`` — sub-frame exposure in seconds, [1, 60];
     - ``gain`` — gain, [0, 100], stored as an ``int`` (the wire contract sends
-      an int gain).
+      an int gain);
+    - ``duration_s`` — planning-mode job duration in seconds (``None`` = no
+      time limit); must be a finite number > 0 when set.
 
     Exactly one of ``name`` / ``coord`` must be set at construction — an entry
     holds a name OR a coord; a *resolved* entry (built via :meth:`resolved`)
@@ -164,6 +185,7 @@ class QueueEntry:
     mosaic: Mosaic = DEFAULT_MOSAIC
     exposure_s: float = DEFAULT_EXPOSURE_S
     gain: int = DEFAULT_GAIN
+    duration_s: float | None = DEFAULT_DURATION_S
 
     def __post_init__(self) -> None:
         if (self.name is None) == (self.coord is None):
@@ -193,6 +215,19 @@ class QueueEntry:
         if not math.isfinite(gain) or not GAIN_MIN <= gain <= GAIN_MAX:
             raise QueueError(f"gain must be in [{GAIN_MIN}, {GAIN_MAX}], got {self.gain!r}")
         object.__setattr__(self, "gain", int(gain))
+        if self.duration_s is not None:
+            if isinstance(self.duration_s, bool) or not isinstance(
+                self.duration_s, (int, float)
+            ):
+                raise QueueError(
+                    f"duration_s must be a number of seconds or None, got {self.duration_s!r}"
+                )
+            duration = float(self.duration_s)
+            if not math.isfinite(duration) or duration <= 0:
+                raise QueueError(
+                    f"duration_s must be a finite number > 0 or None, got {self.duration_s!r}"
+                )
+            object.__setattr__(self, "duration_s", duration)
 
     @classmethod
     def resolved(
@@ -203,6 +238,7 @@ class QueueEntry:
         mosaic: Mosaic = DEFAULT_MOSAIC,
         exposure_s: float = DEFAULT_EXPOSURE_S,
         gain: int = DEFAULT_GAIN,
+        duration_s: float | None = DEFAULT_DURATION_S,
     ) -> QueueEntry:
         """Build a name entry whose coord has been resolved via the catalog.
 
@@ -216,8 +252,8 @@ class QueueEntry:
         if not isinstance(coord, J2000Coord):
             raise QueueError(f"coord must be a J2000Coord, got {coord!r}")
         entry = cls(
-            coord=coord, mosaic=mosaic, exposure_s=exposure_s, gain=gain
-        )  # validates coord/mosaic/exposure/gain (name=None passes exactly-one)
+            coord=coord, mosaic=mosaic, exposure_s=exposure_s, gain=gain, duration_s=duration_s
+        )  # validates coord/mosaic/exposure/gain/duration (name=None passes exactly-one)
         object.__setattr__(entry, "name", name.strip())
         return entry
 
@@ -232,6 +268,7 @@ class QueueEntry:
         object.__setattr__(new, "mosaic", entry.mosaic)
         object.__setattr__(new, "exposure_s", entry.exposure_s)
         object.__setattr__(new, "gain", entry.gain)
+        object.__setattr__(new, "duration_s", entry.duration_s)
         return new
 
     @property
@@ -547,6 +584,7 @@ def resolve_names(
             mosaic=entry.mosaic,
             exposure_s=entry.exposure_s,
             gain=entry.gain,
+            duration_s=entry.duration_s,
         )
         queue._replace(index, new_entry, EVENT_RESOLVED)
         resolved.append((index, new_entry))

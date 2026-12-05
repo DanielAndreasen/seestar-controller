@@ -40,6 +40,7 @@ from typing import Any
 from seestar_controller.catalog.coords import J2000Coord
 
 from .queue import (
+    DEFAULT_DURATION_S,
     DEFAULT_EXPOSURE_S,
     DEFAULT_GAIN,
     DEFAULT_MOSAIC,
@@ -140,11 +141,18 @@ class PlanQueueController:
         mosaic: Mosaic = DEFAULT_MOSAIC,
         exposure_s: float = DEFAULT_EXPOSURE_S,
         gain: int = DEFAULT_GAIN,
+        duration_s: float | None = DEFAULT_DURATION_S,
     ) -> QueueEntry:
         """Add an entry by catalog ``name`` (unresolved until
         :meth:`resolve_names`); returns the new entry."""
         return self.add_entry(
-            QueueEntry(name=name, mosaic=mosaic, exposure_s=exposure_s, gain=gain)
+            QueueEntry(
+                name=name,
+                mosaic=mosaic,
+                exposure_s=exposure_s,
+                gain=gain,
+                duration_s=duration_s,
+            )
         )
 
     def add_by_coords(
@@ -155,13 +163,20 @@ class PlanQueueController:
         mosaic: Mosaic = DEFAULT_MOSAIC,
         exposure_s: float = DEFAULT_EXPOSURE_S,
         gain: int = DEFAULT_GAIN,
+        duration_s: float | None = DEFAULT_DURATION_S,
     ) -> QueueEntry:
         """Add an entry by RA/Dec (parsed via the catalog's ``parse_coords`` —
         sexagesimal or decimal, RA in hours / Dec in degrees). Invalid input
         raises :class:`~.queue.QueueError`; returns the new entry."""
         coord = parse_entry_coords(ra, dec)
         return self.add_entry(
-            QueueEntry(coord=coord, mosaic=mosaic, exposure_s=exposure_s, gain=gain)
+            QueueEntry(
+                coord=coord,
+                mosaic=mosaic,
+                exposure_s=exposure_s,
+                gain=gain,
+                duration_s=duration_s,
+            )
         )
 
     def add_resolved(
@@ -172,12 +187,18 @@ class PlanQueueController:
         mosaic: Mosaic = DEFAULT_MOSAIC,
         exposure_s: float = DEFAULT_EXPOSURE_S,
         gain: int = DEFAULT_GAIN,
+        duration_s: float | None = DEFAULT_DURATION_S,
     ) -> QueueEntry:
         """Add an entry whose name was already resolved to ``coord`` (the
         editor's Resolve-then-Add flow); returns the new entry."""
         return self.add_entry(
             QueueEntry.resolved(
-                name, coord, mosaic=mosaic, exposure_s=exposure_s, gain=gain
+                name,
+                coord,
+                mosaic=mosaic,
+                exposure_s=exposure_s,
+                gain=gain,
+                duration_s=duration_s,
             )
         )
 

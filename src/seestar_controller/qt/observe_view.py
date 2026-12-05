@@ -113,10 +113,12 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable, Mapping
+from datetime import datetime
+from datetime import time as dt_time
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTime, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -132,6 +134,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QStackedWidget,
+    QTimeEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -149,6 +152,13 @@ from seestar_controller.observing.observe_controller import (
     ObserveViewState,
     format_elapsed,
     format_target,
+)
+from seestar_controller.observing.plan_runner import PlanRunner, PlanRunnerState
+from seestar_controller.observing.planning import (
+    SchedulePlan,
+    format_clock,
+    plan_schedule,
+    sunrise_for,
 )
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.store.errors import SessionOpenError
@@ -243,6 +253,36 @@ WEATHER_POLL_INTERVAL_MS = 5 * 60 * 1000
 #: Title of the "Weather" group on the Observe tab (weather-logging ticket 01).
 WEATHER_GROUP_TITLE = "Weather"
 
+#: Title of the "Plan" group on the Observe tab (planning-mode ticket 01).
+PLAN_GROUP_TITLE = "Plan (timed schedule)"
+
+#: Tooltip of the plan start-time edit (planning-mode ticket 01): the
+#: estimated start/end clock times of every job are computed from it.
+PLAN_START_TOOLTIP = (
+    "Plan start time (default: now) — the estimated start→end clock times of "
+    "each job are computed from it, plus a fixed slew overhead per job"
+)
+
+#: Tooltip of the plan "Now" button: reset the start time to now and re-enable
+#: following the clock.
+PLAN_NOW_TOOLTIP = "Reset the plan start time to now"
+
+#: Tooltip of the "Run plan" button (planning-mode ticket 01): run the timed
+#: schedule app-orchestrated (per job goto → entry exposure/gain → stack for
+#: the duration → next; hard stop at sunrise; end: park → ScopeHome →
+#: pi_shutdown).
+PLAN_RUN_TOOLTIP = (
+    "Run the timed schedule (per job: goto → exposure/gain → stack for the "
+    "duration → next; hard stop at sunrise; end of plan: park + power off)"
+)
+
+#: Tooltip of the "Stop plan" button (planning-mode ticket 01).
+PLAN_STOP_TOOLTIP = "Stop the planned run gracefully (still parks + powers off)"
+
+#: Interval (milliseconds) of the plan timer: while the start time follows
+#: "now" (default), the estimated times are refreshed when the minute changes.
+PLAN_TIMER_INTERVAL_MS = 1000
+
 #: Tooltip of the weather "Log now" button (weather-logging ticket 01): poll
 #: Open-Meteo at the default location NOW and log the sample into the session.
 WEATHER_LOG_NOW_TOOLTIP = (
@@ -312,6 +352,24 @@ _STATUS_STYLES = {
 
 def _direct_invoke(callback: Callable[[], None]) -> None:
     callback()
+
+
+#: The default plan-runner factory (planning-mode ticket 01): builds a
+#: :class:`~seestar_controller.observing.plan_runner.PlanRunner` for the
+#: connected device + the computed schedule. Injectable via the
+#: ``plan_runner_factory`` kwarg (tests pass a fake).
+PlanRunnerFactory = Callable[..., Any]
+
+
+def default_plan_runner_factory(
+    device: Any,
+    plan: SchedulePlan,
+    *,
+    sunrise: datetime | None,
+    invoke_on_main: Callable[[Callable[[], None]], Any],
+) -> Any:
+    """Build the :class:`PlanRunner` driving ``device`` through ``plan``."""
+    return PlanRunner(device, plan, sunrise=sunrise, invoke_on_main=invoke_on_main)
 
 
 def qimage_from_array(arr: np.ndarray) -> QImage:
@@ -419,9 +477,16 @@ class _ManualWeatherDialog(QDialog):
 
 
 class ObserveView(QWidget):
-    """The Observe view: queue editor + night controls on the left, live
-    preview + queue progress on the right, driven by a pure
+    """The Observe view: queue editor + planning panel + night controls on
+    the left, live preview + queue progress on the right, driven by a pure
     :class:`~seestar_controller.observing.observe_controller.ObserveController`.
+
+    The **planning panel** (planning-mode ticket 01, below the queue editor)
+    holds the editable plan start time (default: now, follows the clock until
+    edited), the sunrise limit for the default location + clamp warnings, and
+    the Run/Stop plan buttons; the queue rows show each job's duration and
+    estimated start–end clock times (via
+    :meth:`~seestar_controller.qt.queue_editor.QueueEditor.set_plan`).
 
     - ``observe_controller`` — the app's shared controller (required);
     - ``queue_controller`` — the queue editor's controller (defaults to the
@@ -449,7 +514,16 @@ class ObserveView(QWidget):
       session is open (default :data:`WEATHER_POLL_INTERVAL_MS` = 5 min);
     - ``weather_interval_s`` — the cadence the logger enforces between two
       samples of one session (default
-      :data:`seestar_controller.weather.WEATHER_POLL_INTERVAL_S` = 300 s).
+      :data:`seestar_controller.weather.WEATHER_POLL_INTERVAL_S` = 300 s);
+    - ``plan_runner_factory`` — injectable factory for the planning-mode run
+      (planning-mode ticket 01): ``(device, plan, *, sunrise, invoke_on_main)
+      -> runner`` (default: :func:`default_plan_runner_factory`, building a
+      :class:`~seestar_controller.observing.plan_runner.PlanRunner`);
+    - ``sunrise_provider`` — injectable ``() -> datetime | None`` sunrise
+      limit for the default location/tonight (default: computed from the
+      live ``settings`` via :func:`~seestar_controller.observing.planning.sunrise_for`
+      on a worker thread — astropy must not block the main loop; tests inject
+      a fake).
     """
 
     def __init__(
@@ -465,6 +539,8 @@ class ObserveView(QWidget):
         weather_fetcher: Fetcher | None = None,
         weather_poll_interval_ms: int = WEATHER_POLL_INTERVAL_MS,
         weather_interval_s: float = WEATHER_POLL_INTERVAL_S,
+        plan_runner_factory: PlanRunnerFactory | None = None,
+        sunrise_provider: Callable[[], datetime | None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -546,6 +622,30 @@ class ObserveView(QWidget):
         self._weather_timer = QTimer(self)
         self._weather_timer.setInterval(weather_poll_interval_ms)
         self._weather_timer.timeout.connect(self._on_weather_poll_tick)
+        #: planning-mode state (ticket 01): the sunrise limit (None until
+        #: known / polar night), the current estimated schedule, whether the
+        #: start time still follows "now", the running plan runner (if any),
+        #: the runner listener (kept as an attribute so teardown can remove
+        #: exactly it), and the plan timer (refreshes the estimated times
+        #: while the start time follows the clock)
+        self._sunrise: datetime | None = None
+        self._sunrise_known = False
+        self._plan: SchedulePlan | None = None
+        self._plan_auto_now = True
+        self._plan_last_minute: tuple[int, int] | None = None
+        self._plan_runner: Any | None = None
+        self._plan_runner_factory: PlanRunnerFactory = (
+            plan_runner_factory if plan_runner_factory is not None else default_plan_runner_factory
+        )
+        self._sunrise_provider = sunrise_provider
+
+        def plan_listener(snapshot: Any) -> None:
+            self._marshal(lambda s=snapshot: self._on_plan_snapshot(s))
+
+        self._plan_listener = plan_listener
+        self._plan_timer = QTimer(self)
+        self._plan_timer.setInterval(PLAN_TIMER_INTERVAL_MS)
+        self._plan_timer.timeout.connect(self._on_plan_timer_tick)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -580,6 +680,15 @@ class ObserveView(QWidget):
         self._controller.add_listener(self._on_state)
         self.destroyed.connect(lambda *_a: self._on_destroyed())
         self._on_state(self._controller.snapshot)
+        # planning mode (ticket 01): re-render the estimated schedule on every
+        # queue change, compute the sunrise limit once (worker thread), and
+        # start the plan timer + the initial schedule
+        self._queue_controller.add_listener(self._on_queue_changed_for_plan)
+        # defer the sunrise fetch to the next main-loop pass so the worker
+        # thread never races the construction
+        QTimer.singleShot(0, self, self._fetch_sunrise)
+        self._recompute_plan()
+        self._plan_timer.start()
 
     # -- construction ------------------------------------------------------------
 
@@ -591,6 +700,50 @@ class ObserveView(QWidget):
 
         self._queue_editor = QueueEditor(self._queue_controller)
         left_layout.addWidget(self._queue_editor, stretch=1)
+
+        # planning mode (ticket 01): the timed-schedule panel — editable plan
+        # start time (default now), the sunrise limit + clamp warnings, the
+        # estimated start–end times rendered into the queue rows above, and
+        # Run/Stop for the app-orchestrated plan run
+        plan_group = QGroupBox(PLAN_GROUP_TITLE)
+        plan_layout = QVBoxLayout(plan_group)
+        plan_form = QFormLayout()
+        self._start_time_edit = QTimeEdit()
+        self._start_time_edit.setDisplayFormat("HH:mm")
+        self._start_time_edit.setToolTip(PLAN_START_TOOLTIP)
+        now = datetime.now()
+        self._start_time_edit.setTime(QTime(now.hour, now.minute, now.second))
+        self._start_time_edit.timeChanged.connect(self._on_start_time_changed)
+        self._now_button = QPushButton("Now")
+        self._now_button.setToolTip(PLAN_NOW_TOOLTIP)
+        self._now_button.clicked.connect(self._on_now_clicked)
+        start_row = QWidget()
+        start_row_layout = QHBoxLayout(start_row)
+        start_row_layout.setContentsMargins(0, 0, 0, 0)
+        start_row_layout.addWidget(self._start_time_edit)
+        start_row_layout.addWidget(self._now_button)
+        start_row_layout.addStretch(1)
+        plan_form.addRow("Start", start_row)
+        self._sunrise_label = QLabel("…")
+        plan_form.addRow("Sunrise", self._sunrise_label)
+        plan_layout.addLayout(plan_form)
+        self._plan_warnings_label = QLabel("")
+        self._plan_warnings_label.setWordWrap(True)
+        plan_layout.addWidget(self._plan_warnings_label)
+        plan_buttons = QHBoxLayout()
+        self._run_plan_button = QPushButton("Run plan")
+        self._run_plan_button.setToolTip(PLAN_RUN_TOOLTIP)
+        self._run_plan_button.clicked.connect(self._on_run_plan_clicked)
+        self._stop_plan_button = QPushButton("Stop plan")
+        self._stop_plan_button.setToolTip(PLAN_STOP_TOOLTIP)
+        self._stop_plan_button.setEnabled(False)
+        self._stop_plan_button.clicked.connect(self._on_stop_plan_clicked)
+        plan_buttons.addWidget(self._run_plan_button)
+        plan_buttons.addWidget(self._stop_plan_button)
+        plan_buttons.addStretch(1)
+        plan_layout.addLayout(plan_buttons)
+        left_layout.addWidget(plan_group)
+        self._plan_group = plan_group
 
         controls = QHBoxLayout()
         self._start_button = QPushButton("Start night")
@@ -813,6 +966,59 @@ class ObserveView(QWidget):
         return self._queue_editor
 
     @property
+    def plan_group(self) -> QGroupBox:
+        """The planning-mode "Plan (timed schedule)" group (left pane)."""
+        return self._plan_group
+
+    @property
+    def start_time_edit(self) -> QTimeEdit:
+        """The editable plan start time (planning mode; default now)."""
+        return self._start_time_edit
+
+    @property
+    def now_button(self) -> QPushButton:
+        return self._now_button
+
+    @property
+    def sunrise_label(self) -> QLabel:
+        """The sunrise-limit label of the plan group."""
+        return self._sunrise_label
+
+    @property
+    def plan_warnings_label(self) -> QLabel:
+        """The sunrise-clamp warnings label of the plan group."""
+        return self._plan_warnings_label
+
+    @property
+    def run_plan_button(self) -> QPushButton:
+        return self._run_plan_button
+
+    @property
+    def stop_plan_button(self) -> QPushButton:
+        return self._stop_plan_button
+
+    @property
+    def plan_timer(self) -> QTimer:
+        """The plan timer (refreshes the estimated times while the start
+        time follows "now")."""
+        return self._plan_timer
+
+    @property
+    def plan(self) -> SchedulePlan | None:
+        """The current estimated schedule (None before the first recompute)."""
+        return self._plan
+
+    @property
+    def plan_runner(self) -> Any | None:
+        """The running/last planning-mode runner (None before Run plan)."""
+        return self._plan_runner
+
+    @property
+    def sunrise(self) -> datetime | None:
+        """The sunrise limit in force (None until known / polar night)."""
+        return self._sunrise
+
+    @property
     def splitter(self) -> QSplitter:
         """The two-pane split."""
         return self._splitter
@@ -1021,6 +1227,202 @@ class ObserveView(QWidget):
         self._scope_gated = bool(gated)
         self._on_state(self._controller.snapshot)
 
+    # -- planning mode (planning-mode ticket 01) ---------------------------------------
+
+    def _plan_start_datetime(self) -> datetime:
+        """The plan start time: today's date + the start-time edit's time, as
+        an aware local datetime (the estimates are clock times of tonight)."""
+        now = datetime.now().astimezone()
+        t = self._start_time_edit.time()
+        clock = dt_time(t.hour(), t.minute(), t.second())
+        return datetime.combine(now.date(), clock, tzinfo=now.tzinfo)
+
+    def _recompute_plan(self) -> SchedulePlan:
+        """Recompute the estimated schedule from the queue + the editable
+        start time + the sunrise limit, push it into the queue editor (the
+        rows then show duration + estimated start–end), and refresh the
+        sunrise/clamp-warning labels and the Run/Stop buttons."""
+        start = self._plan_start_datetime()
+        self._plan_last_minute = (start.hour, start.minute)
+        sunrise = self._sunrise if self._sunrise_known else None
+        plan = plan_schedule(self._queue_controller.entries, start, sunrise=sunrise)
+        self._plan = plan
+        self._queue_editor.set_plan(plan)
+        if not self._sunrise_known:
+            self._sunrise_label.setText("…")
+        elif self._sunrise is None:
+            self._sunrise_label.setText("— (no sunrise tonight / site not set)")
+        else:
+            suffix = " — plan clamped" if plan.clamped else ""
+            self._sunrise_label.setText(f"{format_clock(self._sunrise)}{suffix}")
+        if plan.warnings:
+            self._plan_warnings_label.setText("\n".join(plan.warnings))
+            self._plan_warnings_label.setStyleSheet(_STATUS_STYLES["error"])
+        else:
+            self._plan_warnings_label.setText("")
+            self._plan_warnings_label.setStyleSheet("")
+        self._update_plan_buttons()
+        return plan
+
+    def _update_plan_buttons(self) -> None:
+        """Run/Stop plan button sensitivity: Run needs a connected scope (and
+        not offline-gated), a non-empty runnable schedule and no run in
+        flight; Stop needs a run in flight."""
+        connected = self._controller.connection.status == ConnectionStatus.CONNECTED
+        runner_active = (
+            self._plan_runner is not None
+            and self._plan_runner.state
+            in (PlanRunnerState.SLEWING, PlanRunnerState.STACKING)
+        )
+        runnable = self._plan is not None and bool(self._plan.runnable_jobs)
+        gated = self._scope_gated
+        self._run_plan_button.setToolTip(
+            OFFLINE_SCOPE_TOOLTIP if gated else PLAN_RUN_TOOLTIP
+        )
+        self._stop_plan_button.setToolTip(
+            OFFLINE_SCOPE_TOOLTIP if gated else PLAN_STOP_TOOLTIP
+        )
+        self._run_plan_button.setEnabled(
+            connected and not gated and not runner_active and runnable
+        )
+        self._stop_plan_button.setEnabled(runner_active and not gated)
+
+    def _on_queue_changed_for_plan(self, event: Any) -> None:
+        """Queue listener (planning mode): the queue changed -> recompute the
+        estimated schedule (the editor re-renders its rows itself too)."""
+        self._recompute_plan()
+
+    def _on_start_time_changed(self, _time: QTime) -> None:
+        """The user edited the start time: stop following the clock and
+        recompute the estimated times from the new start."""
+        self._plan_auto_now = False
+        self._recompute_plan()
+
+    def _on_now_clicked(self) -> None:
+        """The Now button: reset the start time to now and follow the clock
+        again (the plan timer keeps it at "now")."""
+        now = datetime.now()
+        # setTime fires timeChanged -> _on_start_time_changed (which stops
+        # following the clock), so re-enable auto-now AFTER the set
+        self._start_time_edit.setTime(QTime(now.hour, now.minute, now.second))
+        self._plan_auto_now = True
+        self._recompute_plan()
+
+    def _on_plan_timer_tick(self) -> None:
+        """Plan timer: while the start time follows "now", refresh it (and
+        the estimated times) when the displayed minute changed."""
+        if not self._plan_auto_now:
+            return
+        now = datetime.now()
+        minute = (now.hour, now.minute)
+        if minute != self._plan_last_minute:
+            self._start_time_edit.setTime(QTime(now.hour, now.minute, now.second))
+            self._recompute_plan()
+
+    def _fetch_sunrise(self) -> None:
+        """Compute the sunrise limit for the default location / tonight on a
+        worker thread (astropy must not block the main loop) and land it via
+        :meth:`_marshal`. The provider is injectable (tests); without a
+        settings callable or a site the limit stays unknown (no clamp)."""
+        provider = self._sunrise_provider
+        settings = self._settings
+
+        def work() -> None:
+            sunrise: datetime | None = None
+            try:
+                if provider is not None:
+                    sunrise = provider()
+                elif settings is not None:
+                    site = Site.from_settings(settings())
+                    sunrise = sunrise_for(site)
+            except Exception as exc:  # noqa: BLE001 - no limit then, logged
+                logger.debug("sunrise lookup failed (no limit applied): %s", exc)
+                sunrise = None
+            self._marshal(lambda: self._on_sunrise(sunrise))
+
+        threading.Thread(target=work, name="seestar-qt-sunrise", daemon=True).start()
+
+    def _on_sunrise(self, sunrise: datetime | None) -> None:
+        """The sunrise lookup landed (main thread): store the limit and
+        recompute the schedule (the plan is clamped against it)."""
+        self._sunrise = sunrise
+        self._sunrise_known = True
+        self._recompute_plan()
+
+    def _on_run_plan_clicked(self) -> None:
+        """Run plan: build the runner through the injected factory for the
+        connected device + the freshly computed schedule, subscribe to its
+        snapshots and start its worker thread (never crash the view)."""
+        device = self._device()
+        if device is None:
+            self._set_status("connect the scope first", error=True)
+            return
+        if (
+            self._plan_runner is not None
+            and self._plan_runner.state
+            in (PlanRunnerState.SLEWING, PlanRunnerState.STACKING)
+        ):
+            return  # a plan run is already in flight
+        plan = self._recompute_plan()
+        if not plan.runnable_jobs:
+            self._set_status("nothing to run — add jobs to the queue first", error=True)
+            return
+        sunrise = self._sunrise if self._sunrise_known else None
+        try:
+            runner = self._plan_runner_factory(
+                device, plan, sunrise=sunrise, invoke_on_main=self._invoke_on_main
+            )
+        except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
+            self._set_status(f"{type(exc).__name__}: {exc}", error=True)
+            return
+        self._plan_runner = runner
+        runner.add_listener(self._plan_listener)
+        try:
+            runner.start()
+        except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
+            self._set_status(f"{type(exc).__name__}: {exc}", error=True)
+            return
+        self._set_status("plan running", error=False)
+        self._update_plan_buttons()
+
+    def _on_stop_plan_clicked(self) -> None:
+        """Stop plan: command the running plan runner to stop gracefully (the
+        end-of-plan sequence — park + power off — still runs)."""
+        runner = self._plan_runner
+        if runner is None:
+            return
+        try:
+            runner.stop()
+        except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
+            self._set_status(f"{type(exc).__name__}: {exc}", error=True)
+            return
+        self._set_status("stopping plan…", error=False)
+
+    def _on_plan_snapshot(self, snapshot: Any) -> None:
+        """A plan-runner snapshot landed (main thread, via ``_marshal``):
+        show the run progress in the status label; on a terminal state
+        re-enable the Run button."""
+        state = snapshot.state
+        if state in (PlanRunnerState.DONE, PlanRunnerState.ABORTED):
+            text = f"plan {state.value}"
+            if snapshot.error:
+                text = f"{text}: {snapshot.error}"
+            self._set_status(text, error=bool(snapshot.error))
+        else:
+            job = getattr(snapshot, "planned", None)
+            label = job.label if job is not None else "?"
+            index = getattr(snapshot, "job_index", None)
+            elapsed = getattr(snapshot, "elapsed_s", 0.0)
+            duration = getattr(snapshot, "duration_s", 0.0)
+            text = (
+                f"plan {state.value} — job {index} ({label}) "
+                f"{elapsed:.0f}s / {duration:.0f}s"
+            )
+            if getattr(snapshot, "sunrise_reached", False):
+                text += " — sunrise stop"
+            self._set_status(text, error=bool(getattr(snapshot, "error", None)))
+        self._update_plan_buttons()
+
     # -- rendering ---------------------------------------------------------------------
 
     def _on_state(self, state: ObserveViewState) -> None:
@@ -1177,6 +1579,10 @@ class ObserveView(QWidget):
             self._weather_log_button.setEnabled(False)
             self._weather_manual_button.setEnabled(False)
 
+        # planning mode (ticket 01): the Run/Stop plan buttons follow the
+        # connection/gating state too
+        self._update_plan_buttons()
+
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and
         # the final frames download.
@@ -1226,14 +1632,27 @@ class ObserveView(QWidget):
 
     def _on_destroyed(self, *_args: Any) -> None:
         """Teardown: stop observing the controller (the GTK original removed
-        its listener on destroy) and stop the telemetry + weather polls and
-        remove the telemetry listener from the device — a destroyed widget
-        must not receive further controller/device notifications or fire
-        timers."""
+        its listener on destroy) and stop the telemetry + weather + plan
+        timers and remove the telemetry listener from the device and the
+        queue listener and the plan-runner listener (stop the runner
+        best-effort) — a destroyed widget must not receive further
+        controller/device notifications or fire timers."""
         self._telemetry_timer.stop()
         self._weather_timer.stop()
+        self._plan_timer.stop()
         self._unregister_telemetry_listener()
         self._controller.remove_listener(self._on_state)
+        self._queue_controller.remove_listener(self._on_queue_changed_for_plan)
+        runner = self._plan_runner
+        if runner is not None:
+            try:
+                runner.remove_listener(self._plan_listener)
+            except Exception:  # noqa: BLE001, S110
+                pass
+            try:
+                runner.stop()
+            except Exception:  # noqa: BLE001, S110
+                pass
 
     def _render_heater(self) -> None:
         """The heater status label from the last known heater state."""

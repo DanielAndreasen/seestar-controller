@@ -23,7 +23,11 @@ operations in GLOSSARY vocabulary:
   ``iscope_stop_view``) with per-target exposure / gain / mosaic
   framing; progress arrives as pushed ``Stack`` events;
 - :meth:`Device.park` — park the Scope (``scope_park``, unchanged on
-  fw 9.75, mode -> parked);
+  fw 9.75, mode -> parked); :meth:`Device.wait_scope_home` /
+  :meth:`Device.park_and_wait_home` wait for the terminal ``ScopeHome``
+  event (the park reply is acceptance only), and :meth:`Device.pi_shutdown`
+  powers the Scope off (``pi_shutdown`` — acceptance reply, then the
+  connection closes; it does NOT park first, so park + wait first);
 - :meth:`Device.set_dew_heater` / :meth:`Device.heater_state` — the
   dew-heater ("Anti-Dew") output on/off: ``pi_output_set2`` with
   ``{"heater": {"state": bool}}`` (mirrored by the persistent
@@ -222,6 +226,22 @@ PARK_EVENT = "ScopePark"
 #: ``ScopeGoto`` payload state meaning the slew has arrived.
 GOTO_ARRIVED_STATE = "complete"
 
+#: RPC powering the Scope off (``{"method": "pi_shutdown"}``, no params —
+#: planning mode's end-of-plan power-off). The reply ``result: 0, code: 0``
+#: means ACCEPTED, not completed: the connection closes right after. It does
+#: NOT park the arm first — always ``scope_park`` + wait :data:`SCOPE_HOME_EVENT`
+#: before :meth:`Device.pi_shutdown`.
+SHUTDOWN_METHOD = "pi_shutdown"
+#: Pushed event reporting the park/home movement after ``scope_park``:
+#: ``state`` "working" while the arm folds, then a terminal state
+#: (``"complete"`` on arrival, ``"fail"`` on error). The ``scope_park`` reply
+#: itself is acceptance only — arrival is awaited via this event.
+SCOPE_HOME_EVENT = "ScopeHome"
+#: ``ScopeHome`` payload state while the arm is still folding.
+SCOPE_HOME_WORKING_STATE = "working"
+#: ``ScopeHome`` payload state meaning the arm reached home.
+SCOPE_HOME_COMPLETE_STATE = "complete"
+
 # -- Scope modes ----------------------------------------------------------------
 
 MODE_IDLE = "idle"
@@ -288,6 +308,11 @@ def plain_rpc_message(error: BaseException) -> str | None:
 
 class GotoTimeoutError(TimeoutError):
     """The slew to a target did not report arrival within the goto timeout."""
+
+
+class ScopeHomeTimeoutError(TimeoutError):
+    """The park/home movement did not report a terminal ``ScopeHome`` event
+    within the home timeout (the ``scope_park`` reply is acceptance only)."""
 
 
 class NotIdleError(RuntimeError):
@@ -757,6 +782,7 @@ class Device:
         *,
         goto_timeout: float = 30.0,
         wheel_timeout: float = 10.0,
+        home_timeout: float = 120.0,
     ) -> None:
         self._transport = transport
         #: how long :meth:`goto` waits for the arrival event before giving up
@@ -764,6 +790,9 @@ class Device:
         #: how long :meth:`set_lp_filter` waits for the filter-wheel move to
         #: complete (``WheelMove`` "complete" / ``get_wheel_position`` != -1)
         self.wheel_timeout = wheel_timeout
+        #: how long :meth:`wait_scope_home` waits for the terminal
+        #: ``ScopeHome`` event after :meth:`park` before giving up
+        self.home_timeout = home_timeout
         self._state_lock = threading.Lock()
         self._last_state: DeviceState | None = None
         #: last goto issued through :meth:`goto` as ``(ra, dec, name)`` —
@@ -1130,9 +1159,109 @@ class Device:
         return self.state()
 
     def park(self) -> DeviceState:
-        """Park the Scope (mode -> parked). Returns the state after parking."""
+        """Park the Scope (mode -> parked). Returns the state after parking.
+
+        Sends ``scope_park`` (no params); the reply is acceptance only — the
+        arm's arrival is reported by the pushed :data:`SCOPE_HOME_EVENT`,
+        awaitable via :meth:`wait_scope_home`."""
         self._transport.request(PARK_METHOD)
         return self.state()
+
+    def _wait_home_event(
+        self, terminal: threading.Event, result: dict[str, Any], wait: float
+    ) -> None:
+        """Block until the terminal ``ScopeHome`` event landed (or ``wait``
+        expired); on expiry, fall back to one state poll — a Scope already
+        reporting parked counts as arrived (the event may have been pushed
+        before the handler was registered), else
+        :class:`ScopeHomeTimeoutError`."""
+        if not terminal.wait(wait):
+            polled = self.state()
+            if polled.parked:
+                result.setdefault("state", SCOPE_HOME_COMPLETE_STATE)
+                return
+            raise ScopeHomeTimeoutError(
+                f"no terminal {SCOPE_HOME_EVENT} event within {wait}s after park"
+            )
+
+    def wait_scope_home(self, timeout: float | None = None) -> Mapping[str, Any]:
+        """Wait for the terminal :data:`SCOPE_HOME_EVENT` after :meth:`park`.
+
+        ``scope_park``'s reply is acceptance only; the ``ScopeHome`` event
+        reports "working" while the arm folds and a terminal state on
+        arrival. Call this right after :meth:`park` (or use
+        :meth:`park_and_wait_home`, which registers the handler before sending
+        the request, so a fast park cannot be missed).
+
+        Returns the terminal event payload (``state`` "complete" on arrival,
+        "fail"/... on error; when the event was missed but the Scope already
+        reports parked, a synthetic ``{"state": "complete"}``). Raises
+        :class:`ScopeHomeTimeoutError` when no terminal event arrives within
+        ``timeout`` (default :attr:`home_timeout`) and the Scope is not
+        parked.
+        """
+        terminal = threading.Event()
+        result: dict[str, Any] = {}
+
+        def on_home_event(event: Event) -> None:
+            payload = dict(event.payload)
+            if str(payload.get("state", "")) != SCOPE_HOME_WORKING_STATE:
+                result.update(payload)
+                terminal.set()
+
+        self._transport.add_event_handler(SCOPE_HOME_EVENT, on_home_event)
+        try:
+            wait = timeout if timeout is not None else self.home_timeout
+            self._wait_home_event(terminal, result, wait)
+        finally:
+            self._transport.remove_event_handler(SCOPE_HOME_EVENT, on_home_event)
+        return result
+
+    def park_and_wait_home(
+        self, *, equ_mode: bool | None = None, timeout: float | None = None
+    ) -> tuple[Mapping[str, Any], DeviceState]:
+        """Park the Scope and wait for the arm to reach home, race-free:
+        the :data:`SCOPE_HOME_EVENT` handler is registered BEFORE
+        ``scope_park`` is sent (same pattern as :meth:`goto`), so even an
+        instantaneous park is caught.
+
+        ``equ_mode`` is forwarded as ``scope_park {"params": {"equ_mode":
+        ...}}`` when given (None sends no params). Returns
+        ``(terminal ScopeHome payload, state after parking)``. Raises
+        :class:`ScopeHomeTimeoutError` when no terminal event arrives within
+        ``timeout`` (default :attr:`home_timeout`) and the Scope does not
+        report parked.
+        """
+        terminal = threading.Event()
+        result: dict[str, Any] = {}
+
+        def on_home_event(event: Event) -> None:
+            payload = dict(event.payload)
+            if str(payload.get("state", "")) != SCOPE_HOME_WORKING_STATE:
+                result.update(payload)
+                terminal.set()
+
+        self._transport.add_event_handler(SCOPE_HOME_EVENT, on_home_event)
+        try:
+            params = {"equ_mode": bool(equ_mode)} if equ_mode is not None else None
+            self._transport.request(PARK_METHOD, params, timeout=timeout)
+            wait = timeout if timeout is not None else self.home_timeout
+            self._wait_home_event(terminal, result, wait)
+        finally:
+            self._transport.remove_event_handler(SCOPE_HOME_EVENT, on_home_event)
+        return result, self.state()
+
+    def pi_shutdown(self, *, timeout: float | None = None) -> Any:
+        """Power the Scope off: ``{"method": "pi_shutdown"}`` (no params).
+
+        The reply ``result: 0, code: 0`` means ACCEPTED — the shutdown worker
+        was launched; the connection closes right after and a second call is
+        answered code 268. It does NOT park the arm first (the firmware
+        cleanup stops a running plan, closes the camera, zeroes the focuser —
+        no mount home), so the safe sequence is :meth:`park` →
+        :meth:`wait_scope_home` → :meth:`pi_shutdown`. Returns the reply
+        ``result`` (0 on acceptance)."""
+        return self._transport.request(SHUTDOWN_METHOD, timeout=timeout)
 
     # -- dew heater ------------------------------------------------------------
 

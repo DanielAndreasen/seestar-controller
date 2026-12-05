@@ -16,7 +16,11 @@ target, stacking progress) and serves the device-level commands the facade
 uses: ``get_scope_state``, ``scope_goto_target`` (simulated slew of
 :attr:`MockScope.slew_duration` seconds, then a pushed ``ScopeGoto``
 "complete" event and mode back to idle), ``scope_park`` (mode ->
-parked, ``ScopePark`` event pushed), and stacking control:
+parked, ``ScopePark`` event pushed, plus ``ScopeHome`` "working"/terminal
+events after :attr:`MockScope.park_duration` — what planning mode waits on),
+``pi_shutdown`` (acceptance reply ``result: 0, code: 0``, then all command
+connections close and :attr:`MockScope.powered_off` is set; a second call
+answers 268 — the device does NOT park itself), and stacking control:
 ``iscope_start_stacking`` (validates exposure/gain/mosaic ranges, mode ->
 stacking, then pushes ``Stack`` progress events with frame count + elapsed
 until stopped) and ``iscope_stop_stacking`` (mode -> idle, final ``Stack``
@@ -190,6 +194,19 @@ WHEEL_MOVING_CODE = 203
 NO_WHEEL_CODE = 318
 WHEEL_OUT_OF_RANGE_CODE = compat.OUT_OF_LIMIT_CODE  # 204
 WHEEL_MALFORMED_CODE = 107
+
+#: RPC powering the mock Scope off (planning mode's end-of-plan power-off),
+#: served in every dialect like ``scope_park`` (control-table method). The
+#: reply ``result: 0, code: 0`` is acceptance only — right after it the mock
+#: closes every command-channel connection (the device "is off"); a second
+#: call is answered :data:`SHUTDOWN_BUSY_CODE` (268), like the real firmware.
+PI_SHUTDOWN_METHOD = "pi_shutdown"
+#: Reply code for a second ``pi_shutdown`` while the shutdown runs (268).
+SHUTDOWN_BUSY_CODE = 268
+#: Pushed event reporting the park/home movement after ``scope_park``
+#: (``state`` "working" while folding, then "complete"/"fail" — the reply is
+#: acceptance only).
+SCOPE_HOME_EVENT = "ScopeHome"
 
 #: RPC method names of the legacy (fw < 9.75) dialect.
 LEGACY_METHODS = frozenset(
@@ -457,6 +474,18 @@ class MockScope:
         self._stream_gate.set()
         #: simulated slew time in seconds for scope_goto_target (test knob)
         self.slew_duration = slew_duration
+        #: simulated park/home time in seconds: ``scope_park`` pushes a
+        #: ``ScopeHome`` "working" event immediately and the terminal event
+        #: ("complete", or "fail" when :attr:`park_fail`) after this long
+        #: (test knob)
+        self.park_duration = 0.2
+        #: when True the park's terminal ``ScopeHome`` event is "fail"
+        #: (error-path test knob)
+        self.park_fail = False
+        #: set once ``pi_shutdown`` was accepted (a second call answers 268)
+        self.shutdown_requested = False
+        #: set once the "powered off" mock has closed all connections
+        self.powered_off = False
         #: real seconds between pushed Stack progress events while stacking
         self.stack_event_interval = 0.2
         #: simulated elapsed time per stacked sub-frame (GLOSSARY: 10 s sub-frame)
@@ -921,10 +950,42 @@ class MockScope:
         )
 
     def park(self) -> None:
-        """Park the mock Scope: mode -> ``parked``, ``ScopePark`` event pushed."""
+        """Park the mock Scope: mode -> ``parked``, ``ScopePark`` event pushed,
+        plus the ``ScopeHome`` movement events (planning mode waits on them):
+        "working" immediately, the terminal event ("complete", or "fail" when
+        :attr:`park_fail`) after :attr:`park_duration` seconds."""
         with self._scope_state_lock:
             self._scope_state["mode"] = "parked"
         self.push_event({"Event": "ScopePark", "state": "parked"})
+        self.push_event({"Event": SCOPE_HOME_EVENT, "state": "working"})
+        thread = threading.Thread(target=self._home, name="mock-home", daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
+    def _home(self) -> None:
+        """Push the terminal ``ScopeHome`` event after :attr:`park_duration`."""
+        time.sleep(self.park_duration)
+        if self._stopping.is_set():
+            return
+        state = "fail" if self.park_fail else "complete"
+        self.push_event({"Event": SCOPE_HOME_EVENT, "state": state})
+
+    def request_shutdown(self) -> None:
+        """Accept a ``pi_shutdown``: schedule the "power off" — after a short
+        grace (so the acceptance reply lands first) close every command
+        connection and mark :attr:`powered_off`."""
+        self.shutdown_requested = True
+
+        def power_off() -> None:
+            time.sleep(0.05)
+            if self._stopping.is_set():
+                return
+            self.powered_off = True
+            self.drop_connections()
+
+        thread = threading.Thread(target=power_off, name="mock-power-off", daemon=True)
+        self._threads.append(thread)
+        thread.start()
 
     def start_stacking(
         self, exposure: float, gain: int, mosaic: Any = False
@@ -1757,6 +1818,13 @@ class MockScope:
         if method == "scope_park":
             self.park()
             return True, {"mode": self.scope_state()["mode"]}, 0
+        if method == PI_SHUTDOWN_METHOD:
+            # acceptance only (result 0, code 0); the connection closes
+            # right after; a second call while the shutdown runs -> 268
+            if self.shutdown_requested:
+                return True, {"error": "shutdown already in progress"}, SHUTDOWN_BUSY_CODE
+            self.request_shutdown()
+            return True, 0, 0
         if method == stacking.START_STACK_METHOD:
             try:
                 exposure, gain, mosaic = stacking.wire_params_to_stack_args(params)

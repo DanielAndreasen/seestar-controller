@@ -16,7 +16,12 @@ headless-testable (see ``tests/test_pyside6_boundary.py``).
   ``entry.describe()`` — ``name (ra, dec) | mosaic | exp | gain`` — with
   per-row **up / down / duplicate / remove** buttons driving the controller's
   reorder/remove/duplicate ops (buttons, not drag-and-drop — simpler and
-  testable);
+  testable). Planning mode (planning-mode ticket 01): when the Observe view
+  sets a :class:`~seestar_controller.observing.planning.SchedulePlan` via
+  :meth:`QueueEditor.set_plan`, each row additionally shows the job's
+  **duration** and its **estimated start–end clock times**
+  (``duration | HH:MM–HH:MM``, with ⚠/✕ markers for jobs shortened/dropped
+  by the sunrise limit);
 - an **Add** area: a name :class:`QLineEdit` + a **Resolve** button (calls
   the controller's ``resolve_name`` — the catalog via the resolver — and
   shows the result or the error inline in the status label). Clicking
@@ -27,7 +32,8 @@ headless-testable (see ``tests/test_pyside6_boundary.py``).
   ``parse_ra``/``parse_dec`` when Add is clicked), a mosaic checkbox with
   pan/tilt spin boxes, and exposure/gain spin boxes — all with the
   validated ranges (exposure 1-60 s, gain 0-100, mosaic 0-10 deg, mirroring
-  the link's stacking contract);
+  the link's stacking contract) — plus the planning-mode **duration** spin
+  (minutes, 1 min – 24 h) stored on the entry as ``duration_s``;
 - the **Add** button: name XOR RA/Dec (both given -> inline error); a name
   is added ONLY when Resolve succeeded for that exact name (a name mismatch
   or a failed/missing resolution -> inline "resolve first" error, nothing
@@ -58,6 +64,12 @@ from PySide6.QtWidgets import (
 )
 
 from seestar_controller.catalog.coords import J2000Coord
+from seestar_controller.observing.planning import (
+    JOB_DROPPED,
+    JOB_SHORTENED,
+    SchedulePlan,
+    format_clock,
+)
 from seestar_controller.observing.queue import (
     DEFAULT_EXPOSURE_S,
     DEFAULT_GAIN,
@@ -68,8 +80,16 @@ from seestar_controller.observing.queue import (
     MOSAIC_MAX_DEG,
     MOSAIC_MIN_DEG,
     QueueError,
+    format_duration,
 )
 from seestar_controller.observing.queue_controller import PlanQueueController
+
+#: Planning-mode duration spin range, in MINUTES (planning-mode ticket 01:
+#: jobs are planned in minutes/hours — "A 1.5h → B 15min"); stored on the
+#: entry as ``duration_s`` (seconds).
+DURATION_MIN_MINUTES = 1.0
+DURATION_MAX_MINUTES = 24.0 * 60.0
+DEFAULT_DURATION_MINUTES = 60.0
 
 #: Per-row button spec: (key, text, tooltip).
 _ROW_BUTTONS: tuple[tuple[str, str, str], ...] = (
@@ -114,6 +134,11 @@ class QueueEditor(QWidget):
         #: the last status kind: "error" / "success" / "dim" (test hook,
         #: mirrors the GTK version's css classes)
         self._status_kind: str = "dim"
+        #: the current estimated schedule (planning mode, ticket 01), set via
+        #: :meth:`set_plan` by the Observe view; the row labels then show the
+        #: job duration + estimated start–end clock times. None = no schedule
+        #: (rows render plain ``entry.describe()``)
+        self._plan: SchedulePlan | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -164,10 +189,21 @@ class QueueEditor(QWidget):
         self._gain_spin = QSpinBox()
         self._gain_spin.setRange(GAIN_MIN, GAIN_MAX)
         self._gain_spin.setValue(DEFAULT_GAIN)
+        # planning mode (ticket 01): the per-job duration in minutes
+        self._duration_spin = self._make_spin(
+            DURATION_MIN_MINUTES, DURATION_MAX_MINUTES, DEFAULT_DURATION_MINUTES, digits=1,
+            suffix=" min",
+        )
+        self._duration_spin.setToolTip(
+            "Planning mode: how long this job observes (the estimated start/end "
+            "times in the list are computed from it)"
+        )
         controls_layout.addWidget(QLabel("Exposure"))
         controls_layout.addWidget(self._exposure_spin)
         controls_layout.addWidget(QLabel("Gain"))
         controls_layout.addWidget(self._gain_spin)
+        controls_layout.addWidget(QLabel("Duration"))
+        controls_layout.addWidget(self._duration_spin)
         controls_layout.addStretch(1)
         layout.addWidget(controls)
 
@@ -246,6 +282,23 @@ class QueueEditor(QWidget):
         return self._gain_spin
 
     @property
+    def duration_spin(self) -> QDoubleSpinBox:
+        """The planning-mode per-job duration spin (minutes)."""
+        return self._duration_spin
+
+    @property
+    def plan(self) -> SchedulePlan | None:
+        """The current estimated schedule shown in the rows, if any."""
+        return self._plan
+
+    def set_plan(self, plan: SchedulePlan | None) -> None:
+        """Set the estimated schedule (planning mode) rendered into the rows
+        (job duration + estimated start–end), then re-render. ``None``
+        renders plain ``entry.describe()`` rows."""
+        self._plan = plan
+        self._rebuild()
+
+    @property
     def resolve_button(self) -> QPushButton:
         return self._resolve_button
 
@@ -293,11 +346,28 @@ class QueueEditor(QWidget):
             self._list_layout.addWidget(self._make_row(index, entry))
         self._list_layout.addStretch(1)
 
+    def _row_text(self, index: int, entry) -> str:
+        """The row label: ``entry.describe()`` plus — when a schedule is set
+        (planning mode, ticket 01) — the job duration and the estimated
+        start–end clock times, with a warning marker for sunrise-clamped
+        jobs."""
+        text = entry.describe()
+        if self._plan is None or index >= len(self._plan.jobs):
+            return text
+        job = self._plan.jobs[index]
+        text += f" | {format_duration(job.duration_s)}"
+        text += f" | {format_clock(job.start)}–{format_clock(job.end)}"
+        if job.status == JOB_SHORTENED:
+            text += " ⚠"
+        elif job.status == JOB_DROPPED:
+            text += " ✕"
+        return text
+
     def _make_row(self, index: int, entry) -> QWidget:
         row = QWidget()
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(12, 6, 12, 6)
-        label = QLabel(entry.describe())
+        label = QLabel(self._row_text(index, entry))
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row_layout.addWidget(label, stretch=1)
         buttons: dict[str, QPushButton] = {}
@@ -380,6 +450,8 @@ class QueueEditor(QWidget):
         mosaic = self._current_mosaic()
         exposure_s = self._exposure_spin.value()
         gain = int(self._gain_spin.value())
+        # planning mode (ticket 01): the per-job duration in minutes -> seconds
+        duration_s = self._duration_spin.value() * 60.0
         try:
             if name and (ra or dec):
                 raise QueueError("give either a name or RA/Dec, not both")
@@ -387,7 +459,8 @@ class QueueEditor(QWidget):
                 if not (ra and dec):
                     raise QueueError("RA and Dec must be given together")
                 entry = self._controller.add_by_coords(
-                    ra, dec, mosaic=mosaic, exposure_s=exposure_s, gain=gain
+                    ra, dec, mosaic=mosaic, exposure_s=exposure_s, gain=gain,
+                    duration_s=duration_s,
                 )
                 coord = entry.coord
                 if coord is None:  # defensive: add_by_coords always sets coord
@@ -407,6 +480,7 @@ class QueueEditor(QWidget):
                     mosaic=mosaic,
                     exposure_s=exposure_s,
                     gain=gain,
+                    duration_s=duration_s,
                 )
                 self._set_status(f"added {entry.describe()}", error=False)
             else:

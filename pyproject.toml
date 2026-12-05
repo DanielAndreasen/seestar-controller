@@ -104,6 +104,7 @@ include = [
     "tests/test_qt_observe_widgets.py",
     "tests/test_qt_observing_panels_widgets.py",
     "tests/test_qt_photometry_widgets.py",
+    "tests/test_qt_planning_widgets.py",
     "tests/test_qt_projects_widgets.py",
     "tests/test_qt_variable_scan_widgets.py",
     "tests/test_qt_quality_widgets.py",

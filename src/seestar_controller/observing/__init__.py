@@ -4,16 +4,26 @@ Observe view wiring (ticket 03), and session capture (ticket 04).
 Spec: ``.scratch/observing/spec.md``. Strict two-layer split (the sandbox has
 no GTK, see docs/wiki/assumptions.md):
 
-- **Pure layer** — :mod:`.queue` (the plan model: :class:`~.queue.QueueEntry`,
+- **Pure layer** — :mod:`.queue` (the plan model: :class:`~.queue.QueueEntry`
+  — including the planning-mode per-entry ``duration_s`` —
   :class:`~.queue.PlanQueue`, :class:`~.queue.QueueEvent`,
   :func:`~.queue.resolve_names`, :class:`~.queue.ResolutionReport`,
   :func:`~.queue.parse_entry_coords`, the stacking ranges mirrored from the
-  link) and :mod:`.queue_controller` (:class:`~.queue_controller.PlanQueueController`
-  — the app-level shared controller the Observe view drives). Both import
+  link), :mod:`.planning` (the planning-mode schedule core:
+  :func:`~.planning.plan_schedule` — estimated start/end per job + sunrise
+  clamping — :class:`~.planning.SchedulePlan` / :class:`~.planning.PlannedJob`,
+  :func:`~.planning.sunrise_for`), and :mod:`.queue_controller`
+  (:class:`~.queue_controller.PlanQueueController`
+  — the app-level shared controller the Observe view drives). These import
   **nothing** from ``gi`` and nothing from the link package —
-  stdlib + :mod:`seestar_controller.catalog` only, fully unit-testable
+  stdlib + :mod:`seestar_controller.catalog` only (the astropy visibility
+  import in :mod:`.planning` is lazy), fully unit-testable
   headless; a subprocess test enforces the boundary.
-- **Executor layer** — :mod:`.executor` (:class:`~.executor.NightExecutor`,
+- **Executor layer** — :mod:`.plan_runner` (:class:`~.plan_runner.PlanRunner`
+  — the app-orchestrated planning-mode run: per job goto → per-entry
+  exposure/gain → stack for the duration → next, hard-stopped at sunrise,
+  ending with ``scope_park`` → ``ScopeHome`` → ``pi_shutdown``) and
+  :mod:`.executor` (:class:`~.executor.NightExecutor`,
   :class:`~.executor.ExecutorState`, :class:`~.executor.ExecutorSnapshot`,
   :class:`~.executor.ExecutorEvent`, the error policies): the headless night
   state machine driving the link Device facade through the queue; and
@@ -41,7 +51,20 @@ no GTK, see docs/wiki/assumptions.md):
   ``PySide6``.
 """
 
+from .planning import (
+    JOB_DROPPED,
+    JOB_OK,
+    JOB_SHORTENED,
+    JOB_STATUSES,
+    SLEW_OVERHEAD_S,
+    PlannedJob,
+    SchedulePlan,
+    format_clock,
+    plan_schedule,
+    sunrise_for,
+)
 from .queue import (
+    DEFAULT_DURATION_S,
     DEFAULT_EXPOSURE_S,
     DEFAULT_GAIN,
     DEFAULT_MOSAIC,
@@ -68,6 +91,7 @@ from .queue import (
     ResolutionReport,
     default_name_resolver,
     describe_mosaic,
+    format_duration,
     normalize_mosaic,
     parse_entry_coords,
     resolve_names,
@@ -91,6 +115,13 @@ _EXECUTOR_EXPORTS = {
     "FrameStoredEvent": "capture",
     "FrameStoredListener": "capture",
     "NightExecutor": "executor",
+    "PLAN_RUNNER_STATES": "plan_runner",
+    "PlanRunner": "plan_runner",
+    "PlanRunnerEvent": "plan_runner",
+    "PlanRunnerListener": "plan_runner",
+    "PlanRunnerSnapshot": "plan_runner",
+    "PlanRunnerState": "plan_runner",
+    "PlanRunnerStateError": "plan_runner",
     "CAPTURE_SOURCE": "capture",
     "KIND_CAPTURE": "capture",
     "KIND_ERROR": "capture",
@@ -147,10 +178,11 @@ def __getattr__(name: str):
 __all__ = [
     # session capture (lazy, imports link + store + ui.notifications):
     "CAPTURE_SOURCE",
+    # pure layer (queue + queue_controller + planning):
+    "DEFAULT_DURATION_S",
     "DEFAULT_EXPOSURE_S",
     "DEFAULT_GAIN",
     "DEFAULT_MOSAIC",
-    # observe controller (lazy, imports link + store + ui controllers):
     "DEFAULT_PREVIEW_MAX_FPS",
     "ERROR_POLICIES",
     "ERROR_POLICY_ABORT",
@@ -169,6 +201,10 @@ __all__ = [
     "FIRST_SUB_SOURCE",
     "GAIN_MAX",
     "GAIN_MIN",
+    "JOB_DROPPED",
+    "JOB_OK",
+    "JOB_SHORTENED",
+    "JOB_STATUSES",
     "KIND_CAPTURE",
     "KIND_ERROR",
     "KIND_EXECUTOR",
@@ -183,8 +219,10 @@ __all__ = [
     "MOSAIC_MAX_DEG",
     "MOSAIC_MIN_DEG",
     "OBSERVE_SOURCE",
+    "PLAN_RUNNER_STATES",
     "QUEUE_EVENT_KINDS",
     "SESSION_LOG_FILE",
+    "SLEW_OVERHEAD_S",
     "CaptureFactory",
     "ExecutorEvent",
     "ExecutorFactory",
@@ -207,6 +245,13 @@ __all__ = [
     "ObserveViewState",
     "PlanQueue",
     "PlanQueueController",
+    "PlanRunner",
+    "PlanRunnerEvent",
+    "PlanRunnerListener",
+    "PlanRunnerSnapshot",
+    "PlanRunnerState",
+    "PlanRunnerStateError",
+    "PlannedJob",
     "PreviewFrameListener",
     "PreviewStreamFactory",
     "QueueEntry",
@@ -214,6 +259,7 @@ __all__ = [
     "QueueEvent",
     "QueueListener",
     "ResolutionReport",
+    "SchedulePlan",
     "SessionCapture",
     "SessionLog",
     "StaleSessionError",
@@ -223,12 +269,16 @@ __all__ = [
     "default_name_resolver",
     "default_preview_stream_factory",
     "describe_mosaic",
+    "format_clock",
+    "format_duration",
     "format_elapsed",
     "format_session_time",
     "format_target",
     "load_first_sub_frame",
     "normalize_mosaic",
     "parse_entry_coords",
+    "plan_schedule",
     "resolve_names",
     "session_log_path",
+    "sunrise_for",
 ]

@@ -840,6 +840,7 @@ class NightExecutor:
                     mosaic=entry.mosaic,
                     exposure_s=entry.exposure_s,
                     gain=entry.gain,
+                    duration_s=entry.duration_s,
                 )
             except Exception as exc:  # noqa: BLE001
                 return self._handle_error(index, entry, exc)
