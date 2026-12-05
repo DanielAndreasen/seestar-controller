@@ -4,4 +4,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §6; also noted in pyside6-migration ticket 06 comments.
 
-**Status:** fixed in 81608c3 on branch wt/qa-06-marshal-guard (local only, not merged) — try/except RuntimeError destroyed-widget guard added to LightcurveView._marshal and PeriodView._marshal plus every other unguarded qt _marshal / invoke_on_main call site found in the audit (results_view, star_picker, suggestions_panel, enhance_view, viewer, variable_scan_view, observe_view, toast.py); regression tests per fixed file.
+**Status:** fixed in 81608c3 (merged to master)
