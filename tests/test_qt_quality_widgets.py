@@ -211,14 +211,14 @@ def test_trend_plot_series_window_and_placeholder(qapp, project, two_session_pro
         assert plot.points() == trends.points
         assert plot.values() == (3.5, 3.6, 3.7)
         # the window reset to the full data range (x = jd, y = fwhm)
-        assert plot.window == full_trend_window(trends.jds, [3.5, 3.6, 3.7])
+        assert plot.plot_window == full_trend_window(trends.jds, [3.5, 3.6, 3.7])
         # the connecting line + one marker collection per flagged state
         assert len(plot.axes.lines) == 1
         assert len(plot.axes.collections) == 2  # 2 included + 1 flagged
         # empty series -> the default window + the placeholder text
         plot.set_series((), (), placeholder="nothing here")
         assert plot.points() == () and plot.values() == ()
-        assert plot.window == DEFAULT_TREND_WINDOW
+        assert plot.plot_window == DEFAULT_TREND_WINDOW
         assert plot.placeholder == "nothing here"
         assert plot.axes.texts and plot.axes.texts[0].get_text() == "nothing here"
         # misaligned values are rejected
@@ -226,6 +226,51 @@ def test_trend_plot_series_window_and_placeholder(qapp, project, two_session_pro
             plot.set_series(trends.points, (3.5,))
     finally:
         plot.deleteLater()
+
+
+def test_trend_plot_does_not_shadow_qwidget_window_and_shows(qapp, project, two_session_project):
+    """qa-smoke issue 01 regression: :class:`TrendPlot` must NOT define a
+    ``window`` member — :meth:`QWidget.window` is called by matplotlib's
+    ``FigureCanvasQT.showEvent`` (``self.window().windowHandle()``); a
+    property shadowing it returns a non-callable, the call raises TypeError
+    inside C++ event delivery, and shiboken segfaults unwinding on the first
+    ``show()``. The view window is exposed as ``plot_window`` instead (the
+    ticket-06 lightcurve-view convention). The guard asserts the shadow is
+    absent AND that a bare plot (and the whole quality section) actually
+    SHOWS offscreen without an exception — a segfault kills the xdist worker,
+    failing the suite."""
+    from PySide6.QtWidgets import QWidget
+
+    from seestar_controller.qt.quality_view import SessionQualityView, TrendPlot
+
+    # no `window` in the class dict — QWidget.window() stays the bound method
+    assert "window" not in TrendPlot.__dict__
+    plot = TrendPlot("FWHM vs time", "FWHM (px)")
+    try:
+        assert callable(plot.window)  # the real QWidget.window(), not a TrendWindow
+        assert isinstance(plot.window(), QWidget)
+        assert plot.plot_window == DEFAULT_TREND_WINDOW
+        plot.show()
+        qapp.processEvents()
+        assert plot.isVisible()
+    finally:
+        plot.hide()
+        plot.deleteLater()
+        qapp.processEvents()
+    # the whole section (three trend plots inside, with scored data from
+    # two_session_project) shows offscreen too
+    qc = _quality_controller(project)
+    view = SessionQualityView(qc)
+    try:
+        view.show()
+        qapp.processEvents()
+        assert view.isVisible()
+        assert view.fwhm_plot.isVisible()
+        qapp.processEvents()
+    finally:
+        view.hide()
+        view.deleteLater()
+        qapp.processEvents()
 
 
 # --- the SessionQualityView widget -------------------------------------------------

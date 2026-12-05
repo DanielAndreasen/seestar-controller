@@ -140,7 +140,9 @@ class TrendPlot(FigureCanvasQTAgg):
     axis is NOT inverted: larger values are drawn higher), reset to the
     full data range by the pure
     :func:`~seestar_controller.frame_quality.trends.full_trend_window` on
-    every :meth:`set_series`.
+    every :meth:`set_series` (exposed as :attr:`plot_window` — NOT
+    ``window``, which would shadow :meth:`QWidget.window` and crash
+    matplotlib's ``showEvent``; qa-smoke issue 01).
     """
 
     def __init__(
@@ -182,8 +184,13 @@ class TrendPlot(FigureCanvasQTAgg):
         return self._values
 
     @property
-    def window(self) -> TrendWindow:
-        """The current view window."""
+    def plot_window(self) -> TrendWindow:
+        """The current view window — named ``plot_window`` because
+        ``QWidget.window()`` already exists (the ticket-06 lightcurve-view
+        convention; qa-smoke issue 01: a ``window`` property here shadows
+        ``QWidget.window()``, matplotlib's ``showEvent`` calls
+        ``self.window().windowHandle()``, and the resulting TypeError inside
+        C++ event delivery segfaults shiboken on first show)."""
         return self._window
 
     @property

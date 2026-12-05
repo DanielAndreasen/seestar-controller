@@ -275,6 +275,45 @@ def test_sidebar_selection_switches_stack_and_pure_state(window):
     assert window.state.current_view_id == "photometry"
 
 
+def test_showing_every_sidebar_page_offscreen_smoke(qapp, window):
+    """qa-smoke issues 01+07 regression: SHOW every page offscreen —
+    ``window.show()`` + ``sidebar.setCurrentRow(row)`` (->
+    ``QStackedLayout::setCurrentIndex``) + ``processEvents`` — and assert no
+    exception. showEvent-time crashes only fire on a real show (e.g. issue
+    01: ``TrendPlot.window`` shadowing ``QWidget.window()`` made matplotlib's
+    ``showEvent`` raise inside C++ event delivery and segfault shiboken on
+    the first show of the Lightcurve page while the never-showing suite
+    stayed green); a segfault here kills the xdist worker, failing the run."""
+    from seestar_controller.qt.views import QT_VIEWS
+
+    assert window.sidebar.count() == len(QT_VIEWS)
+    window.show()
+    qapp.processEvents()
+    assert window.isVisible()
+    for row in range(window.sidebar.count()):
+        window.sidebar.setCurrentRow(row)  # fires _on_sidebar_changed -> setCurrentIndex
+        qapp.processEvents()
+        page = window.view_stack.currentWidget()
+        view_id = window.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
+        assert page.property("view_id") == view_id
+        assert page.isVisible()  # the page really received its showEvent
+        qapp.processEvents()
+    # the Lightcurve page (issue 01's crasher) was among them and its
+    # session-quality section's trend plots are shown with it
+    lightcurve_row = next(
+        i
+        for i in range(window.sidebar.count())
+        if window.sidebar.item(i).data(Qt.ItemDataRole.UserRole) == "lightcurve"
+    )
+    window.sidebar.setCurrentRow(lightcurve_row)
+    qapp.processEvents()
+    quality_view = window.view_page("lightcurve").quality_view
+    assert quality_view.isVisible()
+    assert quality_view.fwhm_plot.isVisible()
+    window.hide()
+    qapp.processEvents()
+
+
 def test_lightcurve_page_is_wired_to_the_shared_analysis_controllers(qt_app, window):
     """pyside6-migration ticket 06: the Lightcurve page is wired to the app's
     shared pure analysis controllers (the lightcurve controller follows the
