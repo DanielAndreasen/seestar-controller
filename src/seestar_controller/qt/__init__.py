@@ -46,10 +46,17 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   section of the Lightcurve page — the per-frame quality table + the
   per-session summary card + the FWHM / background / airmass matplotlib
   trend plots — driven by the pure
-  :mod:`seestar_controller.frame_quality` controller). These modules import
-  ``PySide6`` at module top — they are re-exported here **lazily** (PEP 562
-  ``__getattr__``), so ``import seestar_controller.qt`` never imports Qt and
-  the CLI works without the ``gui`` extra.
+  :mod:`seestar_controller.frame_quality` controller), and
+  :mod:`.gaia_overlay_view` + :mod:`.mover_overlay_view` +
+  :mod:`.variable_scan_view` (pyside6-migration ticket 08: the overlay views
+  — the cross-match overlay panel of the Enhance page and the Variables /
+  Movers tabs of the Photometry page — image + overlay rendering on
+  :class:`~seestar_controller.qt.viewer.ImageCanvas`, driven by the pure
+  :mod:`seestar_controller.gaia` / :mod:`seestar_controller.moving_objects`
+  / :mod:`seestar_controller.variable_scan` controllers). These modules
+  import ``PySide6`` at module top — they are re-exported here **lazily**
+  (PEP 562 ``__getattr__``), so ``import seestar_controller.qt`` never
+  imports Qt and the CLI works without the ``gui`` extra.
 
 - **Pure layer (unchanged)** — everything under :mod:`seestar_controller`
   outside the widget modules (``link``, ``store``, the pure parts of
@@ -76,12 +83,14 @@ _WIDGET_EXPORTS = {
     "AnnotatedImageView": "astrometry_view",
     "AstrometryPage": "astrometry_view",
     "ConnectionPanel": "connection_panel",
+    "CrossmatchOverlayView": "gaia_overlay_view",
     "EnhanceEditor": "enhance_view",
     "EnhancePage": "enhance_view",
     "SolvePanel": "enhance_view",
     "ImageCanvas": "viewer",
     "ImageViewer": "viewer",
     "EntryListWidget": "viewer",
+    "MoverOverlayView": "mover_overlay_view",
     "AnalysisPlotCanvas": "lightcurve_view",
     "LightcurveCanvas": "lightcurve_view",
     "LightcurvePage": "lightcurve_view",
@@ -103,6 +112,7 @@ _WIDGET_EXPORTS = {
     "NotificationToasts": "toast",
     "ToastArea": "toast",
     "TrendPlot": "quality_view",
+    "VariableScanView": "variable_scan_view",
     "PlaceholderView": "views",
     "build_view": "views",
 }
@@ -122,6 +132,7 @@ __all__ = [
     "AnnotatedImageView",
     "AstrometryPage",
     "ConnectionPanel",
+    "CrossmatchOverlayView",
     "EnhanceEditor",
     "EnhancePage",
     "EntryListWidget",
@@ -132,6 +143,7 @@ __all__ = [
     "LightcurvePage",
     "LightcurveView",
     "MagPlotCanvas",
+    "MoverOverlayView",
     "NotificationLogDialog",
     "NotificationToasts",
     "ObserveView",
@@ -151,6 +163,7 @@ __all__ = [
     "SuggestionsPanel",
     "ToastArea",
     "TrendPlot",
+    "VariableScanView",
     "apply_dark_theme",
     "build_view",
     "main",

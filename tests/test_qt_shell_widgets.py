@@ -115,6 +115,17 @@ def qt_app(qapp, tmp_path):
     quality_controller = QualityController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 08: the shared overlay controllers (the
+    # Photometry page's Movers / Variables tabs follow the viewer controller)
+    from seestar_controller.moving_objects import MoverController
+    from seestar_controller.variable_scan import ScanController
+
+    mover_controller = MoverController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    scan_controller = ScanController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -134,6 +145,8 @@ def qt_app(qapp, tmp_path):
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
         quality_controller=quality_controller,
+        mover_controller=mover_controller,
+        scan_controller=scan_controller,
     )
 
 
@@ -159,6 +172,8 @@ def window(qt_app):
         lightcurve_controller=qt_app.lightcurve_controller,
         period_controller=qt_app.period_controller,
         quality_controller=qt_app.quality_controller,
+        mover_controller=qt_app.mover_controller,
+        scan_controller=qt_app.scan_controller,
     )
     yield win
     win.toasts.detach()
@@ -248,6 +263,37 @@ def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
     assert window.view_stack.currentWidget().property("view_id") == "astrometry"
     # the pure state is unchanged (astrometry is not a pure-layer view id)
     assert window.state.current_view_id == DEFAULT_VIEW_ID
+
+
+def test_overlay_views_are_wired_in_the_window(qt_app, window):
+    """pyside6-migration ticket 08: the Enhance page carries the cross-match
+    overlay panel and the Photometry page's Variables / Movers tabs are the
+    ported overlay views — all wired to the app's shared pure controllers
+    (which follow the shared viewer controller)."""
+    from seestar_controller.qt.enhance_view import EnhancePage
+    from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
+    from seestar_controller.qt.mover_overlay_view import MoverOverlayView
+    from seestar_controller.qt.photometry_view import PhotometryPage
+    from seestar_controller.qt.variable_scan_view import VariableScanView
+
+    enhance_page = window.view_page("enhance")
+    assert isinstance(enhance_page, EnhancePage)
+    assert isinstance(enhance_page.crossmatch_overlay, CrossmatchOverlayView)
+    assert enhance_page.crossmatch_overlay.controller is qt_app.crossmatch_controller
+
+    page = window.view_page("photometry")
+    assert isinstance(page, PhotometryPage)
+    assert window.mover_controller is qt_app.mover_controller
+    assert window.scan_controller is qt_app.scan_controller
+    assert qt_app.mover_controller.viewer_controller is qt_app.viewer_controller
+    assert qt_app.scan_controller.viewer_controller is qt_app.viewer_controller
+    assert isinstance(page.mover_overlay, MoverOverlayView)
+    assert page.mover_overlay.controller is qt_app.mover_controller
+    assert isinstance(page.variable_scan_view, VariableScanView)
+    assert page.variable_scan_view.controller is qt_app.scan_controller
+    # the tabs are the real widgets, not placeholders
+    assert page.tab_widget.widget(2) is page.variable_scan_view
+    assert page.tab_widget.widget(3) is page.mover_overlay
 
 
 def test_build_view_placeholders_and_unknown_id(qt_app):

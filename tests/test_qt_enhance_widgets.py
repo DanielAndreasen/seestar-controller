@@ -214,6 +214,8 @@ def test_build_view_enhance_wires_controllers(qapp):
     assert page.editor_widget.controller is ec
     assert page.editor_widget.viewer_controller is vc
     assert page.solve_panel.controller is sc
+    # pyside6-migration ticket 08: the cross-match overlay panel
+    assert page.crossmatch_overlay.controller is cm
     # standalone: no controllers passed -> the page creates its own
     standalone = build_view("enhance")
     assert isinstance(standalone, EnhancePage)
@@ -933,6 +935,17 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
     quality_controller = QualityController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 08: the shared overlay controllers (the
+    # Photometry page's Movers / Variables tabs follow the viewer controller)
+    from seestar_controller.moving_objects import MoverController
+    from seestar_controller.variable_scan import ScanController
+
+    mover_controller = MoverController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    scan_controller = ScanController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -952,6 +965,8 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
         quality_controller=quality_controller,
+        mover_controller=mover_controller,
+        scan_controller=scan_controller,
     )
     window = SeestarWindow(app)  # ty: ignore[invalid-argument-type]
     # (app is a namespace mirroring SeestarQtApplication — one QApplication
@@ -970,5 +985,10 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         assert page.editor_widget.controller is editor_controller
         assert page.editor_widget.viewer_controller is viewer_controller
         assert page.solve_panel.controller is solve_controller
+        # pyside6-migration ticket 08: the cross-match overlay panel of the
+        # Enhance page is wired to the shared cross-match controller
+        assert page.crossmatch_overlay.controller is crossmatch_controller
+        assert window.mover_controller is mover_controller
+        assert window.scan_controller is scan_controller
     finally:
         window.deleteLater()

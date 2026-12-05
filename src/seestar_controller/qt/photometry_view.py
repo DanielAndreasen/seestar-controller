@@ -1,8 +1,7 @@
 """The Photometry page — the PySide6 port of
 :mod:`seestar_controller.ui.views.PhotometryView`'s photometry parts
 (pyside6-migration ticket 04: the star picker + suggestions panel + results
-panel; the Variables / Movers tabs are ported by the follow-up tickets 06 /
-08 and stay placeholder pages here).
+panel; pyside6-migration ticket 08: the Variables and Movers tabs).
 
 This module imports ``PySide6`` at module top (it is a widget module, the
 only place allowed to): it is never imported by the pure layer or eagerly by
@@ -15,22 +14,32 @@ the Qt counterpart of the GTK ``Adw.ViewStack`` + ``Adw.ViewSwitcher`` over
 :class:`~seestar_controller.qt.star_picker.StarPickerView` — the project's
 stack list + role selector + go-to entry + aperture spins + picks list + Save
 picks + catalog-comps panel on the left, the clickable preview with the
-aperture overlay + hover sky-coord readout on the right) and **Run
-photometry** (the :class:`~seestar_controller.qt.results_view.ResultsPanel` —
-session chooser + Run + measurements table + mag-vs-jd plot). **Variables**
-and **Movers** are placeholder pages until their migration tickets port them.
+aperture overlay + hover sky-coord readout on the right), **Run photometry**
+(the :class:`~seestar_controller.qt.results_view.ResultsPanel` — session
+chooser + Run + measurements table + mag-vs-jd plot), **Variables** (the
+:class:`~seestar_controller.qt.variable_scan_view.VariableScanView` — the
+ranked variable-candidate list with the selected candidate's lightcurve +
+blink, pyside6-migration ticket 08) and **Movers** (the
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView` — the
+annotated overlay/blink view of the session's movers, pyside6-migration
+ticket 08).
 
 :class:`PhotometryPage` is driven by the app's shared pure controllers —
 ``picker_controller`` (the
 :class:`~seestar_controller.photometry.picking.PickController` following the
 shared ``viewer_controller``), ``suggest_controller`` (the
 :class:`~seestar_controller.photometry.suggest.SuggestionController` bound to
-the pick controller), and ``run_controller`` (the
+the pick controller), ``run_controller`` (the
 :class:`~seestar_controller.photometry.run.RunController` bound to the pick
-controller) — passed in via :func:`seestar_controller.qt.views.build_view`;
-fresh ones are created when omitted, so the page also constructs standalone.
-``invoke_on_main`` marshals worker-thread callbacks onto the Qt main thread
-(a zero-timer WITH the ``QApplication`` as context object —
+controller), ``mover_controller`` (the
+:class:`~seestar_controller.moving_objects.overlay.MoverController`
+following the shared viewer controller's project) and ``scan_controller``
+(the :class:`~seestar_controller.variable_scan.controller.ScanController`
+following the shared viewer controller's project) — passed in via
+:func:`seestar_controller.qt.views.build_view`; fresh ones are created when
+omitted, so the page also constructs standalone. ``invoke_on_main`` marshals
+worker-thread callbacks onto the Qt main thread (a zero-timer WITH the
+``QApplication`` as context object —
 :func:`seestar_controller.qt.viewer.invoke_on_main`).
 """
 
@@ -39,21 +48,23 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QLabel,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from seestar_controller.enhance.viewer_controller import ViewerController
+from seestar_controller.moving_objects import MoverController
 from seestar_controller.photometry.picking import PickController
 from seestar_controller.photometry.run import RunController
 from seestar_controller.photometry.suggest import SuggestionController
+from seestar_controller.variable_scan import ScanController
 
+from .mover_overlay_view import MoverOverlayView
 from .results_view import ResultsPanel
 from .star_picker import NameResolver, StarPickerView
+from .variable_scan_view import VariableScanView
 from .viewer import invoke_on_main
 
 #: The module-level marshalling helper under a non-shadowed name (the page
@@ -61,9 +72,9 @@ from .viewer import invoke_on_main
 _qt_invoke_on_main = invoke_on_main
 
 #: The page's workflow tabs — ``(tab id, title)``, in tab order. Mirrors
-#: ``seestar_controller.ui.views.PHOTOMETRY_TABS`` (the GTK page) until the
-#: follow-up tickets port the Variables / Movers widgets; defined here because
-#: the GTK module is a widget-layer module the pure/qt layers must not import.
+#: ``seestar_controller.ui.views.PHOTOMETRY_TABS`` (the GTK page); defined here
+#: because the GTK module is a widget-layer module the pure/qt layers must not
+#: import.
 PHOTOMETRY_TABS: tuple[tuple[str, str], ...] = (
     ("pick", "Pick stars"),
     ("run", "Run photometry"),
@@ -74,8 +85,9 @@ PHOTOMETRY_TABS: tuple[tuple[str, str], ...] = (
 
 class PhotometryPage(QWidget):
     """The Photometry page: a tab per workflow — Pick stars (the star picker
-    with the catalog-comps panel) and Run photometry (the results panel) are
-    real; Variables / Movers are placeholders until their follow-up tickets.
+    with the catalog-comps panel), Run photometry (the results panel),
+    Variables (the variable-scan candidate view) and Movers (the mover
+    overlay/blink view).
 
     ``picker_controller`` is the app's shared
     :class:`~seestar_controller.photometry.picking.PickController` (it follows
@@ -83,9 +95,14 @@ class PhotometryPage(QWidget):
     shared
     :class:`~seestar_controller.enhance.viewer_controller.ViewerController`,
     ``suggest_controller`` the shared catalog-assist
-    :class:`~seestar_controller.photometry.suggest.SuggestionController`, and
+    :class:`~seestar_controller.photometry.suggest.SuggestionController`,
     ``run_controller`` the shared
-    :class:`~seestar_controller.photometry.run.RunController` — the app window
+    :class:`~seestar_controller.photometry.run.RunController`,
+    ``mover_controller`` the shared
+    :class:`~seestar_controller.moving_objects.overlay.MoverController` and
+    ``scan_controller`` the shared
+    :class:`~seestar_controller.variable_scan.controller.ScanController`
+    (both following the shared viewer controller's project) — the app window
     passes all of them via
     :func:`seestar_controller.qt.views.build_view`; when omitted, the page
     creates its own following its viewer controller, so it also constructs
@@ -105,6 +122,8 @@ class PhotometryPage(QWidget):
         viewer_controller: ViewerController | None = None,
         suggest_controller: SuggestionController | None = None,
         run_controller: RunController | None = None,
+        mover_controller: MoverController | None = None,
+        scan_controller: ScanController | None = None,
         name_resolver: NameResolver | None = None,
         *,
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
@@ -137,6 +156,25 @@ class PhotometryPage(QWidget):
                 invoke_on_main=self._invoke_on_main,
             )
         )
+        # pyside6-migration ticket 08: the shared mover / scan controllers
+        # (following the shared viewer controller's project) drive the
+        # Movers / Variables tabs
+        self._mover_controller = (
+            mover_controller
+            if mover_controller is not None
+            else MoverController(
+                viewer_controller=self._viewer_controller,
+                invoke_on_main=self._invoke_on_main,
+            )
+        )
+        self._scan_controller = (
+            scan_controller
+            if scan_controller is not None
+            else ScanController(
+                viewer_controller=self._viewer_controller,
+                invoke_on_main=self._invoke_on_main,
+            )
+        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -153,15 +191,17 @@ class PhotometryPage(QWidget):
         self._results_panel = ResultsPanel(
             self._run_controller, invoke_on_main=self._invoke_on_main
         )
+        self._variable_scan_view = VariableScanView(
+            self._scan_controller, invoke_on_main=self._invoke_on_main
+        )
+        self._mover_overlay = MoverOverlayView(
+            self._mover_controller, invoke_on_main=self._invoke_on_main
+        )
         pages: dict[str, QWidget] = {
             "pick": self._picker_widget,
             "run": self._results_panel,
-            "variables": _placeholder_page(
-                "Variables", "the variable-scan view (follow-up migration ticket 06)"
-            ),
-            "movers": _placeholder_page(
-                "Movers", "the moving-objects overlay (follow-up migration ticket 08)"
-            ),
+            "variables": self._variable_scan_view,
+            "movers": self._mover_overlay,
         }
         self._tab_ids: list[str] = []
         for tab_id, title in PHOTOMETRY_TABS:
@@ -192,6 +232,28 @@ class PhotometryPage(QWidget):
         return self._run_controller
 
     @property
+    def mover_controller(self) -> MoverController:
+        """The shared mover controller driving the Movers tab (pyside6-migration
+        ticket 08)."""
+        return self._mover_controller
+
+    @property
+    def scan_controller(self) -> ScanController:
+        """The shared scan controller driving the Variables tab
+        (pyside6-migration ticket 08)."""
+        return self._scan_controller
+
+    @property
+    def variable_scan_view(self) -> VariableScanView:
+        """The "Variables" tab widget (pyside6-migration ticket 08)."""
+        return self._variable_scan_view
+
+    @property
+    def mover_overlay(self) -> MoverOverlayView:
+        """The "Movers" tab widget (pyside6-migration ticket 08)."""
+        return self._mover_overlay
+
+    @property
     def tab_widget(self) -> QTabWidget:
         """The workflow tab widget."""
         return self._tabs
@@ -215,15 +277,3 @@ class PhotometryPage(QWidget):
         """Switch to the workflow tab ``tab_id`` (one of
         :data:`PHOTOMETRY_TABS`' ids)."""
         self._tabs.setCurrentIndex(self._tab_ids.index(tab_id))
-
-
-def _placeholder_page(title: str, note: str) -> QWidget:
-    """A placeholder tab page for a workflow still on GTK."""
-    page = QWidget()
-    layout = QVBoxLayout(page)
-    label = QLabel(f"{title}\n\nThis view is still on GTK — ported by a follow-up "
-                   f"pyside6-migration ticket ({note}).")
-    label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    label.setStyleSheet("color: #9a9996;")
-    layout.addWidget(label)
-    return page

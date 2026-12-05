@@ -25,7 +25,16 @@ cross-match / solve controllers passed in via :func:`build_view`). The
 :class:`~seestar_controller.qt.photometry_view.PhotometryPage`: the "Pick
 stars" tab with the star picker + catalog-comps panel and the "Run
 photometry" tab with the results panel, driven by the shared pure
-viewer / pick / suggest / run controllers passed in via :func:`build_view`).
+viewer / pick / suggest / run controllers passed in via :func:`build_view`;
+pyside6-migration ticket 08 ports its "Variables" tab (the
+:class:`~seestar_controller.qt.variable_scan_view.VariableScanView`) and
+"Movers" tab (the
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`),
+driven by the shared pure scan / mover controllers). The **Enhance** page
+also carries the cross-match overlay panel now (pyside6-migration ticket 08
+— :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`,
+the panel deferred from ticket 03, driven by the shared cross-match
+controller).
 The **Astrometry** page is ported too (pyside6-migration ticket 05 —
 :class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the solve
 controls (the ticket-03 solve panel) + the annotated-image canvas with the
@@ -70,6 +79,7 @@ from seestar_controller.enhance.editor_controller import EditorController
 from seestar_controller.enhance.viewer_controller import ViewerController
 from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia.overlay import CrossmatchController
+from seestar_controller.moving_objects import MoverController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.photometry.picking import PickController
@@ -82,6 +92,7 @@ from seestar_controller.ui.state import (
     View,
     view_by_id,
 )
+from seestar_controller.variable_scan import ScanController
 
 from .astrometry_view import AstrometryPage
 from .enhance_view import EnhancePage
@@ -213,6 +224,8 @@ def build_view(
     picker_controller: PickController | None = None,
     suggest_controller: SuggestionController | None = None,
     run_controller: RunController | None = None,
+    mover_controller: MoverController | None = None,
+    scan_controller: ScanController | None = None,
     lightcurve_controller: LightcurveController | None = None,
     period_controller: PeriodController | None = None,
     quality_controller: QualityController | None = None,
@@ -231,13 +244,17 @@ def build_view(
     standalone — see the standalone fallback below for what ``app_state``
     defaults to). ``viewer_controller`` / ``editor_controller`` /
     ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
-    forwarded to the Enhance page (pyside6-migration ticket 03 — fresh
-    controllers are created when omitted, so the page also constructs
-    standalone); ``picker_controller`` / ``viewer_controller`` /
+    forwarded to the Enhance page (pyside6-migration ticket 03, whose
+    ticket-08 cross-match overlay panel renders the cross-match controller's
+    snapshots — fresh controllers are created when omitted, so the page also
+    constructs standalone); ``picker_controller`` / ``viewer_controller`` /
     ``suggest_controller`` / ``run_controller`` are forwarded to the
     Photometry page (pyside6-migration ticket 04 — fresh controllers are
     created when omitted, following the page's own viewer controller, so the
-    page also constructs standalone); ``viewer_controller`` /
+    page also constructs standalone); ``mover_controller`` /
+    ``scan_controller`` are forwarded to the Photometry page's Movers /
+    Variables tabs (pyside6-migration ticket 08 — fresh controllers following
+    the page's own viewer controller are created when omitted); ``viewer_controller`` /
     ``solve_controller`` / ``show_toast`` are forwarded to the Astrometry
     page (pyside6-migration ticket 05 — a fresh solve controller following a
     fresh viewer controller is created when omitted, so the page also
@@ -310,6 +327,10 @@ def build_view(
             kwargs["suggest_controller"] = suggest_controller
         if run_controller is not None:
             kwargs["run_controller"] = run_controller
+        if mover_controller is not None:
+            kwargs["mover_controller"] = mover_controller
+        if scan_controller is not None:
+            kwargs["scan_controller"] = scan_controller
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtPhotometryPage(**kwargs)

@@ -176,6 +176,17 @@ def qt_app(qapp, tmp_path):
     quality_controller = QualityController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 08: the shared overlay controllers (the
+    # Photometry page's Movers / Variables tabs follow the viewer controller)
+    from seestar_controller.moving_objects import MoverController
+    from seestar_controller.variable_scan import ScanController
+
+    mover_controller = MoverController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    scan_controller = ScanController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return NS(
         qt_app=qapp,
         state=state,
@@ -195,6 +206,8 @@ def qt_app(qapp, tmp_path):
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
         quality_controller=quality_controller,
+        mover_controller=mover_controller,
+        scan_controller=scan_controller,
     )
 
 
@@ -220,6 +233,8 @@ def window(qt_app):
         lightcurve_controller=qt_app.lightcurve_controller,
         period_controller=qt_app.period_controller,
         quality_controller=qt_app.quality_controller,
+        mover_controller=qt_app.mover_controller,
+        scan_controller=qt_app.scan_controller,
     )
     yield win
     win.toasts.detach()

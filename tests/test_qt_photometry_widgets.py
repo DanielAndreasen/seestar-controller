@@ -16,8 +16,8 @@ suggest_controller=..., run_controller=...)`` hands the shared controllers to
 the Photometry page (standalone construction creates its own), and the window
 passes the app's shared photometry controllers down to the page; the page has
 one workflow tab per ``PHOTOMETRY_TABS`` ("Pick stars" / "Run photometry" /
-"Variables" / "Movers" — the last two still placeholders) and
-``select_tab`` switches them. The
+"Variables" / "Movers" — the last two ported by pyside6-migration ticket 08)
+and ``select_tab`` switches them. The
 :class:`~seestar_controller.qt.star_picker.StarPickerView` — opening a stack
 shows the preview on the :class:`~seestar_controller.qt.star_picker.PickCanvas`,
 a click (widget coords from ``image_to_widget``) picks a star with the
@@ -306,12 +306,18 @@ def test_photometry_page_has_four_workflow_tabs(qapp):
     assert [tabs.tabText(i) for i in range(4)] == [t for _id, t in PHOTOMETRY_TABS]
     assert tabs.widget(0) is page.picker_widget
     assert tabs.widget(1) is page.results_panel
+    # pyside6-migration ticket 08: the Variables / Movers tabs are the real
+    # overlay views, not placeholders
+    assert tabs.widget(2) is page.variable_scan_view
+    assert tabs.widget(3) is page.mover_overlay
     # switching tabs switches the visible page
     assert tabs.currentWidget() is page.picker_widget
     page.select_tab("run")
     assert tabs.currentWidget() is page.results_panel
     page.select_tab("movers")
-    assert tabs.currentWidget() is not page.picker_widget
+    assert tabs.currentWidget() is page.mover_overlay
+    page.select_tab("variables")
+    assert tabs.currentWidget() is page.variable_scan_view
     page.deleteLater()
 
 
@@ -371,6 +377,17 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
     quality_controller = QualityController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 08: the shared overlay controllers (the
+    # Photometry page's Movers / Variables tabs follow the viewer controller)
+    from seestar_controller.moving_objects import MoverController
+    from seestar_controller.variable_scan import ScanController
+
+    mover_controller = MoverController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+    scan_controller = ScanController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -390,6 +407,8 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         lightcurve_controller=lightcurve_controller,
         period_controller=period_controller,
         quality_controller=quality_controller,
+        mover_controller=mover_controller,
+        scan_controller=scan_controller,
     )
     window = SeestarWindow(app.qt_app, app.state, **{
         k: getattr(app, k)
@@ -406,6 +425,8 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
             "picker_controller",
             "suggest_controller",
             "run_controller",
+            "mover_controller",
+            "scan_controller",
             "lightcurve_controller",
             "period_controller",
             "quality_controller",
@@ -415,14 +436,21 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         assert window.picker_controller is picker_controller
         assert window.suggest_controller is suggest_controller
         assert window.run_controller is run_controller
+        # pyside6-migration ticket 08: the shared overlay controllers
+        assert window.mover_controller is mover_controller
+        assert window.scan_controller is scan_controller
         page = window.view_page("photometry")
         assert isinstance(page, PhotometryPage)
         assert page.picker_controller is picker_controller
         assert page.viewer_controller is viewer_controller
         assert page.suggest_controller is suggest_controller
         assert page.run_controller is run_controller
+        assert page.mover_controller is mover_controller
+        assert page.scan_controller is scan_controller
         assert page.picker_widget.controller is picker_controller
         assert page.results_panel.controller is run_controller
+        assert page.mover_overlay.controller is mover_controller
+        assert page.variable_scan_view.controller is scan_controller
         # the app's settings observer keeps the comp-search radius in sync
         from seestar_controller.qt.app import SeestarQtApplication
         from seestar_controller.ui.settings import comp_search_radius_deg

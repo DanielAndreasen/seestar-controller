@@ -60,9 +60,11 @@ Qt counterparts of the GTK widgets:
   solve panel, driven by the four shared pure controllers (viewer / editor /
   crossmatch / solve — the app passes them via
   :func:`seestar_controller.qt.views.build_view`; fresh ones are created
-  when omitted, so the page also constructs standalone). The cross-match
-  overlay panel itself is a follow-up ticket (08); the page already holds
-  and exposes the shared
+  when omitted, so the page also constructs standalone). Below the solve
+  panel sits the **cross-match overlay panel** (pyside6-migration ticket 08
+  — :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`:
+  radius / G-limit controls + Cross-match button + the annotated stack of
+  the open stack), driven by the shared
   :class:`~seestar_controller.gaia.overlay.CrossmatchController`.
 
 The widgets re-render on every frozen
@@ -125,6 +127,7 @@ from seestar_controller.enhance.viewer_controller import (
 )
 from seestar_controller.gaia.overlay import CrossmatchController
 
+from .gaia_overlay_view import CrossmatchOverlayView
 from .viewer import (
     EntryListWidget,
     ImageCanvas,
@@ -1079,7 +1082,10 @@ class EnhancePage(QWidget):
     """The Enhance page: the :class:`EnhanceEditor` (frame list + sliders |
     before/after preview + persistence buttons) with the
     :class:`SolvePanel` below it (astrometry ticket 03 — Solve + Export
-    annotated PNG of the stack open in the viewer).
+    annotated PNG of the stack open in the viewer) and the
+    :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`
+    below that (pyside6-migration ticket 08 — the cross-match overlay of the
+    open stack).
 
     ``viewer_controller`` is the app's shared
     :class:`~seestar_controller.enhance.viewer_controller.ViewerController`
@@ -1094,9 +1100,9 @@ class EnhancePage(QWidget):
     creates its own following its viewer controller, so it also constructs
     standalone. ``show_toast`` is an optional ``show_toast(title)`` callable
     the solve panel reports its outcomes through (the window passes its
-    toast presenter). The cross-match overlay panel itself is ported by a
-    follow-up ticket (08) — the page already holds and exposes the shared
-    cross-match controller.
+    toast presenter). The cross-match overlay panel (pyside6-migration ticket
+    08) sits below the solve panel, driven by the shared cross-match
+    controller.
     """
 
     #: The pure-layer view id of this page.
@@ -1157,6 +1163,13 @@ class EnhancePage(QWidget):
             invoke_on_main=self._invoke_on_main,
         )
         layout.addWidget(self._solve_panel)
+        # pyside6-migration ticket 08: the cross-match overlay panel below
+        # the solve panel (the panel deferred from ticket 03)
+        self._crossmatch_overlay = CrossmatchOverlayView(
+            self._crossmatch_controller,
+            invoke_on_main=self._invoke_on_main,
+        )
+        layout.addWidget(self._crossmatch_overlay)
 
     # -- public helpers (also used by the widget tests) ------------------------------
 
@@ -1172,9 +1185,15 @@ class EnhancePage(QWidget):
 
     @property
     def crossmatch_controller(self) -> CrossmatchController:
-        """The shared cross-match controller (the overlay panel itself is a
-        follow-up migration ticket)."""
+        """The shared cross-match controller driving the overlay panel."""
         return self._crossmatch_controller
+
+    @property
+    def crossmatch_overlay(self) -> CrossmatchOverlayView:
+        """The cross-match overlay panel (pyside6-migration ticket 08 —
+        radius / G-limit controls + Cross-match button + the annotated
+        stack of the open stack)."""
+        return self._crossmatch_overlay
 
     @property
     def solve_controller(self) -> SolveController:

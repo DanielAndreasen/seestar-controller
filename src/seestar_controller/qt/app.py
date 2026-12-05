@@ -114,6 +114,22 @@ lightcurve's project) and the shared
 :class:`~seestar_controller.analysis.fold.PeriodController` bound to it —
 both marshalling worker-thread results via :func:`invoke_on_main`.
 
+Overlay views (pyside6-migration ticket 08): the **Enhance** page carries
+the cross-match overlay panel
+(:class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`,
+driven by the shared
+:class:`~seestar_controller.gaia.overlay.CrossmatchController` following the
+shared viewer controller), and the **Photometry** page's **Variables** /
+**Movers** tabs are the ported
+:class:`~seestar_controller.qt.variable_scan_view.VariableScanView` and
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`, driven
+by the shared
+:class:`~seestar_controller.variable_scan.controller.ScanController` and
+:class:`~seestar_controller.moving_objects.overlay.MoverController` (both
+following the shared viewer controller's project, both marshalling
+worker-thread results onto the Qt main thread via :func:`invoke_on_main`).
+The window passes them down via :func:`seestar_controller.qt.views.build_view`.
+
 Frame quality (pyside6-migration ticket 07): the Lightcurve page also
 carries the session-quality section
 (:class:`~seestar_controller.qt.quality_view.SessionQualityView` — the
@@ -164,6 +180,7 @@ from seestar_controller.astrometry import SolveController
 from seestar_controller.enhance import EditorController, ViewerController
 from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia import CrossmatchController
+from seestar_controller.moving_objects import MoverController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.photometry import (
@@ -181,6 +198,7 @@ from seestar_controller.ui.state import (
     UnknownViewError,
     load_state,
 )
+from seestar_controller.variable_scan import ScanController
 
 from .connection_panel import ConnectionPanel
 from .notification_log import NotificationLogDialog
@@ -294,6 +312,17 @@ class SeestarQtApplication(QApplication):
         self.run_controller = RunController(
             picker_controller=self.picker_controller, invoke_on_main=invoke_on_main
         )
+        # Overlay views (pyside6-migration ticket 08): the shared pure-layer
+        # mover / scan controllers for the Photometry page's Movers /
+        # Variables tabs, both following the shared viewer controller (the
+        # open project becomes their project), marshalling worker-thread
+        # results onto the Qt main thread via invoke_on_main.
+        self.mover_controller = MoverController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
+        self.scan_controller = ScanController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
         # Lightcurve page (pyside6-migration ticket 06): the shared pure-layer
         # analysis controllers, both marshalling worker-thread results onto
         # the Qt main thread via invoke_on_main — the lightcurve controller
@@ -348,6 +377,8 @@ class SeestarWindow(QMainWindow):
         picker_controller: PickController | None = None,
         suggest_controller: SuggestionController | None = None,
         run_controller: RunController | None = None,
+        mover_controller: MoverController | None = None,
+        scan_controller: ScanController | None = None,
         lightcurve_controller: LightcurveController | None = None,
         period_controller: PeriodController | None = None,
         quality_controller: QualityController | None = None,
@@ -397,6 +428,12 @@ class SeestarWindow(QMainWindow):
         )
         self._run_controller = (
             run_controller if run_controller is not None else app.run_controller
+        )
+        self._mover_controller = (
+            mover_controller if mover_controller is not None else app.mover_controller
+        )
+        self._scan_controller = (
+            scan_controller if scan_controller is not None else app.scan_controller
         )
         self._lightcurve_controller = (
             lightcurve_controller
@@ -478,6 +515,8 @@ class SeestarWindow(QMainWindow):
                 picker_controller=self._picker_controller,
                 suggest_controller=self._suggest_controller,
                 run_controller=self._run_controller,
+                mover_controller=self._mover_controller,
+                scan_controller=self._scan_controller,
                 lightcurve_controller=self._lightcurve_controller,
                 period_controller=self._period_controller,
                 quality_controller=self._quality_controller,
@@ -632,6 +671,18 @@ class SeestarWindow(QMainWindow):
         """The shared run + results controller (drives the Photometry page's
         results panel)."""
         return self._run_controller
+
+    @property
+    def mover_controller(self) -> MoverController:
+        """The shared mover controller (drives the Photometry page's Movers
+        tab, pyside6-migration ticket 08)."""
+        return self._mover_controller
+
+    @property
+    def scan_controller(self) -> ScanController:
+        """The shared scan controller (drives the Photometry page's Variables
+        tab, pyside6-migration ticket 08)."""
+        return self._scan_controller
 
     @property
     def lightcurve_controller(self) -> LightcurveController:
