@@ -39,6 +39,7 @@ worker-thread callback on the main thread).
 
 import io
 import json
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -747,3 +748,82 @@ def test_views_remove_their_listeners_on_destroy(qapp, project):
     pump(qapp)
     assert lc_listener not in lc.listeners
     assert pc_listener not in pc.listeners
+
+
+def _assert_marshal_guard_swallows_destroyed_widget(qapp, view, listener, snapshot, render):
+    """qa-smoke issue-06 shared assertion: after the widget was destroyed
+    (``deleteLater`` + DeferredDelete processed), firing the captured
+    listener from a WORKER thread must queue a callback that the
+    ``try/except RuntimeError`` guard in ``_marshal`` swallows — no
+    RuntimeError may escape to ``sys.excepthook`` while pumping the event
+    loop, and the direct main-thread path must not raise either. ``render``
+    is the real render thunk (it raises RuntimeError on the destroyed
+    widget, which is exactly what the guard must catch)."""
+    errors: list[tuple] = []
+    previous_hook = sys.excepthook
+    sys.excepthook = lambda *exc: errors.append(exc)
+    try:
+        # fire the captured listener from a worker thread: the zero-timer
+        # callback is queued and lands on the destroyed widget while pumping
+        worker = threading.Thread(
+            target=lambda: listener(snapshot),
+            name="marshal-guard-worker",
+        )
+        worker.start()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "worker thread stuck"
+        pump(qapp, rounds=20)  # runs the queued zero-timer callback
+        # the direct main-thread path is guarded as well — must not raise
+        view._marshal(render)
+    finally:
+        sys.excepthook = previous_hook
+    assert not errors, f"RuntimeError escaped to sys.excepthook: {errors!r}"
+
+
+def test_destroyed_lightcurve_view_marshal_guard(qapp, project):
+    """qa-smoke issue 06 regression (lightcurve_view.py): destroying the
+    LightcurveView removes its listener from the controller, and a queued
+    worker callback landing on the destroyed widget is swallowed by the
+    ``try/except RuntimeError`` guard in ``_marshal`` instead of raising
+    ``RuntimeError: ... Internal C++ object ... already deleted``."""
+    from seestar_controller.qt.lightcurve_view import LightcurveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    two_session_project(project)
+    lc = LightcurveController(project, invoke_on_main=invoke_on_main)
+    view = LightcurveView(lc, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    listener = view._on_snapshot
+    assert listener in lc.listeners
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(qapp)
+    assert listener not in lc.listeners  # teardown removed the listener
+    _assert_marshal_guard_swallows_destroyed_widget(
+        qapp, view, listener, lc.snapshot, lambda: view._render(lc.snapshot)
+    )
+
+
+def test_destroyed_period_view_marshal_guard(qapp, project):
+    """qa-smoke issue 06 regression (period_view.py): destroying the
+    PeriodView removes its listener from the controller, and a queued worker
+    callback landing on the destroyed widget is swallowed by the
+    ``try/except RuntimeError`` guard in ``_marshal`` instead of raising
+    ``RuntimeError: ... Internal C++ object ... already deleted``."""
+    from seestar_controller.qt.period_view import PeriodView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    two_session_project(project)
+    lc = LightcurveController(project, invoke_on_main=invoke_on_main)
+    pc = PeriodController(lc, invoke_on_main=invoke_on_main)
+    view = PeriodView(pc, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    listener = view._on_snapshot
+    assert listener in pc.listeners
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(qapp)
+    assert listener not in pc.listeners  # teardown removed the listener
+    _assert_marshal_guard_swallows_destroyed_widget(
+        qapp, view, listener, pc.snapshot, lambda: view._render(pc.snapshot)
+    )

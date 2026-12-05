@@ -58,6 +58,7 @@ The widget re-renders on every frozen
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -107,6 +108,8 @@ from seestar_controller.photometry.suggest import SuggestionController
 
 from .suggestions_panel import SuggestionsPanel
 from .viewer import invoke_on_main, qpixmap_from_pil, subtitle_rich
+
+logger = logging.getLogger(__name__)
 
 #: The module-level marshalling helper under a non-shadowed name (the widget
 #: constructor takes an ``invoke_on_main`` parameter of the same name).
@@ -832,15 +835,15 @@ class StarPickerView(QWidget):
     def _resolve_worker(self, name: str) -> None:
         """Worker thread: resolve ``name`` (blocks on the network on a cache
         miss), then marshal the result back to the Qt main thread (through
-        ``self._invoke_on_main`` — a zero-timer WITH the ``QApplication`` as
-        context object, so the callback lands on the main thread)."""
+        :meth:`_marshal` — a zero-timer WITH the ``QApplication`` as context
+        object, guarded against a destroyed widget)."""
         try:
             coord = self._resolve_name(name)
         except PickingError as exc:
             message = str(exc)  # capture: the except variable is deleted after the block
-            self._invoke_on_main(lambda: self._on_goto_resolved(name, None, message))
+            self._marshal(lambda: self._on_goto_resolved(name, None, message))
             return
-        self._invoke_on_main(lambda: self._on_goto_resolved(name, coord, None))
+        self._marshal(lambda: self._on_goto_resolved(name, coord, None))
 
     def _on_goto_resolved(
         self, name: str, coord: J2000Coord | None, error: str | None
@@ -968,11 +971,21 @@ class StarPickerView(QWidget):
         """Run ``render`` on the main thread — directly when already there,
         marshalled through ``self._invoke_on_main`` (a zero-timer WITH the
         ``QApplication`` as context object) when the listener was called from
-        a worker thread."""
+        a worker thread. The callback is wrapped in a ``try/except
+        RuntimeError`` guard at EVERY call site, so a queued callback that
+        outlives the widget (destroyed meanwhile) cannot crash the main
+        loop (the qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                render()
+            except RuntimeError:
+                logger.debug("star picker callback on a destroyed widget")
+
         if threading.get_ident() == self._main_thread_id:
-            render()
+            run()
         else:
-            self._invoke_on_main(render)
+            self._invoke_on_main(run)
 
     def _on_pick_session(self, snapshot: PickSession) -> None:
         """Pick-controller listener: re-render the preview, the picks list,

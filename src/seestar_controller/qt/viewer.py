@@ -46,6 +46,7 @@ fires), the same pattern as :func:`seestar_controller.qt.app.invoke_on_main`.
 from __future__ import annotations
 
 import html
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -77,6 +78,8 @@ from seestar_controller.enhance.viewer_controller import (
     ViewerController,
     ViewerSnapshot,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Left-pane width at construction (pixels; the user can drag the splitter).
 LEFT_PANE_POSITION = 360
@@ -617,9 +620,19 @@ class ImageViewer(QWidget):
         comes from a worker thread (through the module-level
         :func:`invoke_on_main` — a zero-timer WITH the ``QApplication`` as
         context object), then re-render the entry list, the preview canvas,
-        the placeholder and the labels."""
+        the placeholder and the labels. The queued callback is wrapped in a
+        ``try/except RuntimeError`` guard, so a callback that outlives the
+        widget (destroyed meanwhile) cannot crash the main loop (the
+        qa-smoke issue-06 lesson)."""
         if threading.get_ident() != self._main_thread_id:
-            invoke_on_main(lambda: self._on_snapshot(snapshot))
+
+            def run() -> None:
+                try:
+                    self._on_snapshot(snapshot)
+                except RuntimeError:
+                    logger.debug("image viewer callback on a destroyed widget")
+
+            invoke_on_main(run)
             return
         self._render(snapshot)
 

@@ -56,6 +56,7 @@ The panel re-renders on every frozen
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -83,6 +84,8 @@ from seestar_controller.photometry.run import RunController, RunError, RunSnapsh
 from seestar_controller.store.frames import Frame
 
 from .viewer import invoke_on_main
+
+logger = logging.getLogger(__name__)
 
 #: The module-level marshalling helper under a non-shadowed name (the widget
 #: constructor takes an ``invoke_on_main`` parameter of the same name).
@@ -587,7 +590,7 @@ class ResultsPanel(QWidget):
                 # writes are marshalled to the db-owning thread by the controller
                 self._controller.run_session(session_id, on_progress=self._on_progress)
             except Exception as exc:  # surfaced as a clean status, never a crash  # noqa: BLE001
-                self._invoke_on_main(
+                self._marshal(
                     lambda exc=exc: self._on_run_failed(f"{type(exc).__name__}: {exc}")
                 )
 
@@ -598,9 +601,10 @@ class ResultsPanel(QWidget):
 
     def _on_progress(self, done: int, total: int, frame: Frame) -> None:
         """The run's progress callback — called on the WORKER thread, so
-        marshal the UI update onto the Qt main thread (``self._invoke_on_main``
-        — a zero-timer WITH the ``QApplication`` as context object)."""
-        self._invoke_on_main(lambda: self._render_progress(done, total, frame))
+        marshal the UI update onto the Qt main thread (through
+        :meth:`_marshal` — a zero-timer WITH the ``QApplication`` as context
+        object, guarded against a destroyed widget)."""
+        self._marshal(lambda: self._render_progress(done, total, frame))
 
     def _render_progress(self, done: int, total: int, frame: Frame) -> None:
         fraction = (done / total) if total else 0.0
@@ -635,11 +639,11 @@ class ResultsPanel(QWidget):
                     session_id, on_progress=self._on_solve_progress
                 )
             except Exception as exc:  # surfaced as a clean status, never a crash  # noqa: BLE001
-                self._invoke_on_main(
+                self._marshal(
                     lambda exc=exc: self._on_solve_failed(f"{type(exc).__name__}: {exc}")
                 )
             else:
-                self._invoke_on_main(
+                self._marshal(
                     lambda report=report: self._on_solve_done(session_id, report)
                 )
 
@@ -650,8 +654,9 @@ class ResultsPanel(QWidget):
 
     def _on_solve_progress(self, done: int, total: int, frame: Frame) -> None:
         """The batch solve's progress callback — called on the WORKER thread,
-        so marshal the UI update onto the Qt main thread."""
-        self._invoke_on_main(lambda: self._render_solve_progress(done, total, frame))
+        so marshal the UI update onto the Qt main thread (through
+        :meth:`_marshal`, guarded against a destroyed widget)."""
+        self._marshal(lambda: self._render_solve_progress(done, total, frame))
 
     def _render_solve_progress(self, done: int, total: int, frame: Frame) -> None:
         fraction = (done / total) if total else 0.0
@@ -747,11 +752,21 @@ class ResultsPanel(QWidget):
         """Run ``render`` on the main thread — directly when already there,
         marshalled through ``self._invoke_on_main`` (a zero-timer WITH the
         ``QApplication`` as context object) when the listener was called from
-        a worker thread."""
+        a worker thread. The callback is wrapped in a ``try/except
+        RuntimeError`` guard at EVERY call site, so a queued callback that
+        outlives the widget (destroyed meanwhile) cannot crash the main
+        loop (the qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                render()
+            except RuntimeError:
+                logger.debug("results view callback on a destroyed widget")
+
         if threading.get_ident() == self._main_thread_id:
-            render()
+            run()
         else:
-            self._invoke_on_main(render)
+            self._invoke_on_main(run)
 
     def _on_snapshot(self, snapshot: RunSnapshot) -> None:
         """Run-controller listener: render on the Qt main thread (the run goes

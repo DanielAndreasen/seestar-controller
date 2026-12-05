@@ -41,6 +41,7 @@ which the window passes down.
 """
 
 import io
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -53,7 +54,7 @@ from astropy.io import fits as pyfits
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEventLoop, QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, QPoint, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication
 
@@ -1008,3 +1009,142 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         assert window.scan_controller is scan_controller
     finally:
         window.deleteLater()
+
+
+
+# --- destroyed-widget / marshal RuntimeError guard (qa-smoke issue 06) ---------------------
+
+
+def _destroy_widget(qapp, w) -> None:
+    """Destroy ``w`` for real (process the deferred deletion), the way a
+    closed window/tab is destroyed while worker callbacks are in flight."""
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(qapp)
+
+
+def _delete_later_quietly(qapp, w) -> None:
+    """Teardown helper: ``deleteLater`` raises RuntimeError when the C++ object
+    was already destroyed by the test itself — skip it then."""
+    try:
+        w.deleteLater()
+    except RuntimeError:
+        pass  # already deleted
+    pump(qapp)
+
+
+def _assert_marshal_guard_swallows_destroyed_widget(qapp, view, listener, snapshot, render):
+    """qa-smoke issue-06 shared assertion: after the widget was destroyed,
+    firing the captured listener from a WORKER thread must queue a callback
+    that the ``try/except RuntimeError`` guard at the marshal call site
+    swallows — no RuntimeError may escape to ``sys.excepthook`` while pumping
+    the event loop, and the direct main-thread path must not raise either.
+    ``render`` is the real render thunk (it raises RuntimeError on the
+    destroyed widget, which is exactly what the guard must catch)."""
+    errors: list[tuple] = []
+    previous_hook = sys.excepthook
+    sys.excepthook = lambda *exc: errors.append(exc)
+    try:
+        worker = threading.Thread(
+            target=lambda: listener(snapshot), name="marshal-guard-worker"
+        )
+        worker.start()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "worker thread stuck"
+        pump(qapp, rounds=20)  # runs the queued zero-timer callback
+        # the direct main-thread path is guarded as well — must not raise
+        view._marshal(render)
+    finally:
+        sys.excepthook = previous_hook
+    assert not errors, f"RuntimeError escaped to sys.excepthook: {errors!r}"
+
+
+def test_destroyed_enhance_editor_marshal_guard(qapp, viewer_controller):
+    """qa-smoke issue 06 regression (enhance_view.py EnhanceEditor): a queued
+    worker callback landing on a destroyed editor is swallowed by the
+    ``try/except RuntimeError`` guard in ``_marshal`` instead of raising
+    ``RuntimeError: ... Internal C++ object ... already deleted``."""
+    from seestar_controller.qt.enhance_view import EnhanceEditor
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    ec = EditorController(
+        viewer_controller,
+        invoke_on_main=invoke_on_main,
+        render_max_size=32,
+        debounce_s=0.0,
+    )
+    w = EnhanceEditor(viewer_controller, ec, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    try:
+        listener = w._on_viewer_snapshot
+        assert listener in viewer_controller.listeners
+        _destroy_widget(qapp, w)
+        _assert_marshal_guard_swallows_destroyed_widget(
+            qapp,
+            w,
+            listener,
+            viewer_controller.snapshot,
+            lambda: w._render_viewer(viewer_controller.snapshot),
+        )
+    finally:
+        _delete_later_quietly(qapp, w)
+
+
+def test_destroyed_solve_panel_marshal_guard(qapp, viewer_controller):
+    """qa-smoke issue 06 regression (enhance_view.py SolvePanel): destroying
+    the panel removes its listener from the solve controller, and a queued
+    worker callback (the solve worker's completion) landing on the destroyed
+    panel is swallowed by the ``try/except RuntimeError`` guard in
+    ``_marshal``."""
+    from seestar_controller.astrometry import SolveController
+    from seestar_controller.qt.enhance_view import SolvePanel
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    sc = SolveController(viewer_controller=viewer_controller, invoke_on_main=invoke_on_main)
+    panel = SolvePanel(sc, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    try:
+        listener = panel._on_snapshot
+        assert listener in sc.listeners
+        _destroy_widget(qapp, panel)
+        assert listener not in sc.listeners  # teardown removed the listener
+        _assert_marshal_guard_swallows_destroyed_widget(
+            qapp, panel, listener, sc.snapshot, lambda: panel._render(sc.snapshot)
+        )
+    finally:
+        _delete_later_quietly(qapp, panel)
+
+
+def test_destroyed_image_viewer_marshal_guard(qapp, viewer_controller):
+    """qa-smoke issue 06 regression (viewer.py ImageViewer): a queued worker
+    callback landing on a destroyed viewer is swallowed by the
+    ``try/except RuntimeError`` guard around the marshalled
+    ``_on_snapshot`` recursion instead of crashing the main loop."""
+    from seestar_controller.qt.viewer import ImageViewer, invoke_on_main
+
+    w = ImageViewer(viewer_controller, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    try:
+        listener = w._on_snapshot
+        assert listener in viewer_controller.listeners
+        _destroy_widget(qapp, w)
+        snapshot = viewer_controller.snapshot
+        errors: list[tuple] = []
+        previous_hook = sys.excepthook
+        sys.excepthook = lambda *exc: errors.append(exc)
+        try:
+            worker = threading.Thread(
+                target=lambda: listener(snapshot), name="marshal-guard-worker"
+            )
+            worker.start()
+            worker.join(timeout=10)
+            assert not worker.is_alive(), "worker thread stuck"
+            pump(qapp, rounds=20)  # runs the queued zero-timer callback
+            # the queued recursion re-enters _on_snapshot on the main thread
+            # and calls the real _render on the destroyed widget; the guard
+            # wraps it, so pumping must not raise through excepthook
+        finally:
+            sys.excepthook = previous_hook
+        assert not errors, f"RuntimeError escaped to sys.excepthook: {errors!r}"
+    finally:
+        _delete_later_quietly(qapp, w)

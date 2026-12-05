@@ -27,6 +27,7 @@ so tests can pass a fake; the created toasts are also recorded in
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +39,8 @@ from seestar_controller.ui.notifications import (
     NotificationBus,
     NotificationSeverity,
 )
+
+logger = logging.getLogger(__name__)
 
 #: Toast auto-dismiss timeout (seconds) per severity — errors stay longest
 #: (documented choice; Adw's own default was 5 s).
@@ -162,16 +165,31 @@ class NotificationToasts:
         solve panel reports its outcomes through it). Marshalled onto the
         main thread when called from a worker thread."""
         self._invoke_on_main(
-            lambda: self._show(
-                Notification(severity, title, "", "gui")  # source: the gui shell
+            self._guarded(
+                lambda: self._show(
+                    Notification(severity, title, "", "gui")  # source: the gui shell
+                )
             )
         )
 
     # -- internals ---------------------------------------------------------------
 
+    def _guarded(self, fn: Callable[[], None]) -> Callable[[], None]:
+        """Wrap ``fn`` in a ``try/except RuntimeError`` guard, so a queued
+        callback that outlives the toast area (destroyed meanwhile) cannot
+        crash the main loop (the qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                fn()
+            except RuntimeError:
+                logger.debug("notification toast callback on a destroyed widget")
+
+        return run
+
     def _on_notification(self, notification: Notification) -> None:
         """Bus listener — may run on a worker thread; marshal to main."""
-        self._invoke_on_main(lambda: self._show(notification))
+        self._invoke_on_main(self._guarded(lambda: self._show(notification)))
 
     def _show(self, notification: Notification) -> None:
         """Create the toast row and add it to the area (main thread)."""

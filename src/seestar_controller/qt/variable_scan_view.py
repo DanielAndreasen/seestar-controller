@@ -538,8 +538,9 @@ class VariableScanView(QWidget):
     def _on_export_csv_clicked(self) -> None:
         """Open a :class:`QFileDialog` save dialog for the candidates CSV
         (synchronous in Qt, so the chosen path is already on the main thread);
-        the export itself is marshalled through the scan controller's
-        ``invoke_on_main``."""
+        the export itself goes through :meth:`_marshal` (the zero-timer
+        marshalling onto the Qt main loop, guarded against a destroyed
+        widget)."""
         path, _selected = QFileDialog.getSaveFileName(
             self,
             "Export candidates CSV",
@@ -548,7 +549,7 @@ class VariableScanView(QWidget):
         )
         if not path:
             return  # cancelled
-        self._controller.invoke_on_main(lambda: self._do_export(path, "csv"))
+        self._marshal(lambda: self._do_export(path, "csv"))
 
     def _on_export_gif_clicked(self) -> None:
         """Same as :meth:`_on_export_csv_clicked` for the blink GIF."""
@@ -560,7 +561,7 @@ class VariableScanView(QWidget):
         )
         if not path:
             return  # cancelled
-        self._controller.invoke_on_main(lambda: self._do_export(path, "gif"))
+        self._marshal(lambda: self._do_export(path, "gif"))
 
     def _do_export(self, path: str, kind: str) -> None:
         """Run the export on the main loop; show the result in the status."""

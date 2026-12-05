@@ -2289,8 +2289,16 @@ class ObserveView(QWidget):
             # stale open session (the app was killed mid-night): offer
             # resume / close-and-start-new, marshalled onto the main thread
             # (the default arg binds exc now: Python unbinds the except name
-            # at the end of the block, and the timer fires later)
-            self._invoke_on_main(lambda exc=exc: self._present_stale_session_dialog(project, exc))
+            # at the end of the block, and the timer fires later); the queued
+            # callback is wrapped in a try/except RuntimeError guard, so a
+            # view destroyed meanwhile cannot crash the main loop
+            def present(exc: SessionOpenError = exc) -> None:
+                try:
+                    self._present_stale_session_dialog(project, exc)
+                except RuntimeError:
+                    logger.debug("observe view stale-session dialog on a destroyed widget")
+
+            self._invoke_on_main(present)
             return
         except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
             self._set_status(f"{type(exc).__name__}: {exc}", error=True)

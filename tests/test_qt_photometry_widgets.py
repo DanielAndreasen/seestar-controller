@@ -44,6 +44,7 @@ target-minus-check toggle come from the last run's ``frame_results``.
 """
 
 import io
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -55,7 +56,7 @@ from astropy.io import fits as pyfits
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QEventLoop, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QEventLoop, Qt
 from PySide6.QtWidgets import QApplication
 
 from seestar_controller.catalog.coords import J2000Coord
@@ -1478,3 +1479,130 @@ def test_results_panel_without_check_star_has_empty_check_series(qapp, project, 
     assert w.tmc_plot_points() == ()
     legend = w.plot.figure.axes[0].get_legend()
     assert [t.get_text() for t in legend.get_texts()] == ["target"]  # only the target series
+
+
+
+# --- destroyed-widget / _marshal RuntimeError guard (qa-smoke issue 06) -------------------
+
+
+def _destroy_widget(qapp, w) -> None:
+    """Destroy ``w`` for real (process the deferred deletion), the way a
+    closed window/tab is destroyed while worker callbacks are in flight."""
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    pump(qapp)
+
+
+def _delete_later_quietly(qapp, w) -> None:
+    """Teardown helper: ``deleteLater`` is a no-op-safe call — skip it when the
+    C++ object was already destroyed by the test itself."""
+    try:
+        w.deleteLater()
+    except RuntimeError:
+        pass  # already deleted
+    pump(qapp)
+
+
+def _assert_marshal_guard_swallows_destroyed_widget(qapp, view, listener, snapshot, render):
+    """qa-smoke issue-06 shared assertion: after the widget was destroyed,
+    firing the captured listener from a WORKER thread must queue a callback
+    that the ``try/except RuntimeError`` guard in ``_marshal`` swallows — no
+    RuntimeError may escape to ``sys.excepthook`` while pumping the event
+    loop, and the direct main-thread path must not raise either. ``render``
+    is the real render thunk (it raises RuntimeError on the destroyed
+    widget, which is exactly what the guard must catch)."""
+    errors: list[tuple] = []
+    previous_hook = sys.excepthook
+    sys.excepthook = lambda *exc: errors.append(exc)
+    try:
+        worker = threading.Thread(
+            target=lambda: listener(snapshot), name="marshal-guard-worker"
+        )
+        worker.start()
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "worker thread stuck"
+        pump(qapp, rounds=20)  # runs the queued zero-timer callback
+        # the direct main-thread path is guarded as well — must not raise
+        view._marshal(render)
+    finally:
+        sys.excepthook = previous_hook
+    assert not errors, f"RuntimeError escaped to sys.excepthook: {errors!r}"
+
+
+def test_destroyed_results_panel_marshal_guard(qapp, project):
+    """qa-smoke issue 06 regression (results_view.py): a queued worker
+    callback landing on a destroyed ResultsPanel is swallowed by the
+    ``try/except RuntimeError`` guard in ``_marshal`` instead of raising
+    ``RuntimeError: ... Internal C++ object ... already deleted``."""
+    from seestar_controller.qt.app import invoke_on_main
+    from seestar_controller.qt.results_view import ResultsPanel
+
+    rc = RunController(project=project, invoke_on_main=invoke_on_main)
+    w = ResultsPanel(run_controller=rc, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    try:
+        listener = w._on_snapshot
+        assert listener in rc.listeners
+        _destroy_widget(qapp, w)
+        _assert_marshal_guard_swallows_destroyed_widget(
+            qapp, w, listener, rc.snapshot, lambda: w._render(rc.snapshot)
+        )
+    finally:
+        _delete_later_quietly(qapp, w)
+
+
+def test_destroyed_star_picker_marshal_guard(
+    qapp, picker_controller, viewer_controller, suggest_controller
+):
+    """qa-smoke issue 06 regression (star_picker.py): a queued worker
+    callback (e.g. the name-resolve worker's) landing on a destroyed
+    StarPickerView is swallowed by the ``try/except RuntimeError`` guard in
+    ``_marshal`` instead of crashing the main loop."""
+    from seestar_controller.qt.app import invoke_on_main
+    from seestar_controller.qt.star_picker import StarPickerView
+
+    w = StarPickerView(
+        picker_controller=picker_controller,
+        viewer_controller=viewer_controller,
+        suggest_controller=suggest_controller,
+        invoke_on_main=invoke_on_main,
+    )
+    pump(qapp)
+    try:
+        listener = w._on_pick_session
+        assert listener in picker_controller.listeners
+        _destroy_widget(qapp, w)
+        _assert_marshal_guard_swallows_destroyed_widget(
+            qapp,
+            w,
+            listener,
+            picker_controller.snapshot,
+            lambda: w._render_pick_session(picker_controller.snapshot),
+        )
+    finally:
+        _delete_later_quietly(qapp, w)
+
+
+def test_destroyed_suggestions_panel_marshal_guard(qapp, suggest_controller):
+    """qa-smoke issue 06 regression (suggestions_panel.py): a queued worker
+    callback (the search worker's notification) landing on a destroyed
+    SuggestionsPanel is swallowed by the ``try/except RuntimeError`` guard in
+    ``_marshal`` instead of crashing the main loop."""
+    from seestar_controller.qt.app import invoke_on_main
+    from seestar_controller.qt.suggestions_panel import SuggestionsPanel
+
+    panel = SuggestionsPanel(suggest_controller, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    try:
+        listener = panel._on_snapshot
+        assert listener in suggest_controller.listeners
+        _destroy_widget(qapp, panel)
+        _assert_marshal_guard_swallows_destroyed_widget(
+            qapp,
+            panel,
+            listener,
+            suggest_controller.snapshot,
+            lambda: panel._render(suggest_controller.snapshot),
+        )
+    finally:
+        _delete_later_quietly(qapp, panel)

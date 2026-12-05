@@ -60,6 +60,7 @@ same pattern as :func:`seestar_controller.qt.app.invoke_on_main`).
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -109,6 +110,8 @@ from seestar_controller.store.csv_export import (
 )
 
 from .viewer import invoke_on_main
+
+logger = logging.getLogger(__name__)
 
 #: The module-level marshalling helper under a non-shadowed name (the widget
 #: constructors take an ``invoke_on_main`` parameter of the same name).
@@ -660,11 +663,21 @@ class LightcurveView(QWidget):
         """Run ``render`` on the main thread — directly when already there,
         marshalled through ``self._invoke_on_main`` (a zero-timer WITH the
         ``QApplication`` as context object) when the listener was called from
-        a worker thread."""
+        a worker thread. The callback is wrapped in a ``try/except
+        RuntimeError`` guard at EVERY call site, so a queued callback that
+        outlives the widget (destroyed meanwhile) cannot crash the main
+        loop (the qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                render()
+            except RuntimeError:
+                logger.debug("lightcurve view callback on a destroyed widget")
+
         if threading.get_ident() == self._main_thread_id:
-            render()
+            run()
         else:
-            self._invoke_on_main(render)
+            self._invoke_on_main(run)
 
     def _on_snapshot(self, snapshot: LightcurveSnapshot) -> None:
         """Controller listener: render on the Qt main thread (notifications

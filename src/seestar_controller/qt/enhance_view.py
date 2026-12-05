@@ -707,9 +707,9 @@ class EnhanceEditor(QWidget):
     def _on_export_clicked(self, fmt: str) -> None:
         """Open a :class:`QFileDialog` save dialog for ``fmt`` ("PNG" / "JPEG")
         — synchronous in Qt, so the chosen path is already on the main
-        thread; the export itself is marshalled through the editor
-        controller's ``invoke_on_main`` (the app binds a zero-timer onto the
-        Qt main loop) before
+        thread; the export itself goes through :meth:`_marshal` (the app's
+        zero-timer marshalling onto the Qt main loop, guarded against a
+        destroyed widget) before
         :meth:`~seestar_controller.enhance.editor_controller.EditorController.export`
         runs."""
         suffix = ".png" if fmt == "PNG" else ".jpg"
@@ -721,9 +721,7 @@ class EnhanceEditor(QWidget):
         )
         if not path:
             return  # cancelled
-        self._editor_controller.invoke_on_main(
-            lambda path=path, fmt=fmt: self._do_export(path, fmt)
-        )
+        self._marshal(lambda: self._do_export(path, fmt))
 
     def _do_export(self, path: str, fmt: str) -> None:
         try:
@@ -739,11 +737,21 @@ class EnhanceEditor(QWidget):
         """Run ``render`` on the main thread — directly when already there,
         marshalled through the module-level :func:`invoke_on_main` (a
         zero-timer WITH the ``QApplication`` as context object) when the
-        listener was called from a worker thread."""
+        listener was called from a worker thread. The callback is wrapped in
+        a ``try/except RuntimeError`` guard at EVERY call site, so a queued
+        callback that outlives the widget (destroyed meanwhile) cannot crash
+        the main loop (the qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                render()
+            except RuntimeError:
+                logger.debug("enhance editor callback on a destroyed widget")
+
         if threading.get_ident() == self._main_thread_id:
-            render()
+            run()
         else:
-            invoke_on_main(render)
+            invoke_on_main(run)
 
     def _on_viewer_snapshot(self, snapshot: ViewerSnapshot) -> None:
         """Viewer listener: re-render the frame list + selection + status
@@ -1021,7 +1029,7 @@ class SolvePanel(QWidget):
             except Exception:  # never propagate to the thread
                 logger.exception("solve panel worker failed")
             finally:
-                self._invoke_on_main(lambda: self._on_work_done(on_done))
+                self._marshal(lambda: self._on_work_done(on_done))
 
         threading.Thread(target=work, name="seestar-qt-solve", daemon=True).start()
 
@@ -1039,14 +1047,31 @@ class SolvePanel(QWidget):
 
     # -- controller listener ---------------------------------------------------------------
 
+    def _marshal(self, render: Callable[[], None]) -> None:
+        """Run ``render`` on the main thread — directly when already there,
+        marshalled through ``self._invoke_on_main`` (a zero-timer WITH the
+        ``QApplication`` as context object) when called from a worker
+        thread. The callback is wrapped in a ``try/except RuntimeError``
+        guard at EVERY call site, so a queued callback that outlives the
+        widget (destroyed meanwhile) cannot crash the main loop (the
+        qa-smoke issue-06 lesson)."""
+
+        def run() -> None:
+            try:
+                render()
+            except RuntimeError:
+                logger.debug("solve panel callback on a destroyed widget")
+
+        if threading.get_ident() == self._main_thread_id:
+            run()
+        else:
+            self._invoke_on_main(run)
+
     def _on_snapshot(self, snapshot: SolveSnapshot) -> None:
         """Controller listener: render on the main thread (notifications may
-        come from a worker thread, so marshal through ``invoke_on_main``; on
+        come from a worker thread, so marshal through :meth:`_marshal`; on
         the main thread render directly)."""
-        if threading.get_ident() == self._main_thread_id:
-            self._render(snapshot)
-        else:
-            self._invoke_on_main(lambda: self._render(snapshot))
+        self._marshal(lambda: self._render(snapshot))
 
     def _on_destroyed(self, *_args: Any) -> None:
         """Teardown: stop observing the controller (the GTK original removed
