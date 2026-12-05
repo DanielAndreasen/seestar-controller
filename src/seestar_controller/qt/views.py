@@ -204,7 +204,7 @@ class QtObservePage(ObserveView):
     - ``on_open_settings`` — an optional zero-arg callback forwarded to the
       timeline view's unset-site **Open Settings** button (the app window
       passes its ``open_settings`` method, so the button opens the settings
-      dialog where the ``site_*`` rows live).
+      dialog where the Locations section lives).
     """
 
     def __init__(

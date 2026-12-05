@@ -18,3 +18,4 @@ Canonical vocabulary for the Seestar Controller project. No implementation detai
 - **Fold** — phase-folding the lightcurve by a period to cover the full curve with one cycle.
 - **Enhance** — non-destructive image processing applied to a stack (stretch, denoise, sharpen, white balance, background subtraction).
 - **Filter (LP)** — the scope's internal motorized 3-slot filter wheel: slot 0 dark, slot 1 UV/IR-cut ("IRCUT", broadband), slot 2 the dual-band light-pollution filter ("LP", OIII 30 nm / Hα 20 nm). Moved via `set_setting {"stack_lenhance"}` / `set_wheel_position`, only while the scope is idle. Distinct from the hand-mounted solar filter.
+- **Location** — a named observing site (latitude, longitude, elevation, timezone) stored in Settings; several can be kept (e.g. home and a dark-sky trip). The **default location** is the one the night is anchored at — changeable at any time when travelling.

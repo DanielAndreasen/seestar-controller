@@ -256,7 +256,7 @@ class ConnectionController:
         """The settings source (a SettingsController or an AppState)."""
         return self._settings
 
-    def _settings_values(self) -> dict[str, str]:
+    def _settings_values(self) -> dict[str, Any]:
         """The current settings dict (SettingsController.values / AppState.settings)."""
         values = getattr(self._settings, "values", None)
         if values is not None:

@@ -88,6 +88,7 @@ from seestar_controller.visibility.site import (
     SITE_LONGITUDE_KEY,
     Site,
     VisibilityError,
+    default_location_entry,
 )
 from seestar_controller.visibility.timeline import (
     SettingsSource,
@@ -231,7 +232,7 @@ class VisibilityView(QWidget):
     - ``on_open_settings`` — an optional zero-arg callback invoked by the
       placeholder's **Open Settings** button when the observing site is unset
       (the app window passes its ``open_settings`` method, so the button opens
-      the settings dialog where the ``site_*`` rows live);
+      the settings dialog where the Locations section lives);
     - ``invoke_on_main`` — marshals worker-thread completions onto the Qt
       main thread (default: :func:`seestar_controller.qt.viewer.invoke_on_main`
       — a zero-timer WITH the ``QApplication`` as context object).
@@ -553,8 +554,8 @@ class VisibilityView(QWidget):
 
     def _on_open_settings_clicked(self) -> None:
         """Open Settings button: invoke the ``on_open_settings`` callback (the
-        app's ``open_settings``) — the user then edits the ``site_*`` rows in
-        the dialog."""
+        app's ``open_settings``) — the user then edits the locations in
+        the dialog's Locations section."""
         if self._on_open_settings is not None:
             self._on_open_settings()
 
@@ -573,8 +574,8 @@ class VisibilityView(QWidget):
             # actionable placeholder, not a raw error (issue 03)
             return _RenderOutcome(
                 "unset",
-                "the observing site is not set — open Settings and enter the "
-                "site latitude and longitude",
+                "the observing site is not set — open Settings and add a "
+                "location with a latitude and longitude (Locations section)",
             )
         try:
             site = Site.from_settings(settings)
@@ -741,14 +742,27 @@ def _is_unset_setting(value: Any) -> bool:
 
 def _site_unset(settings: Mapping[str, Any]) -> bool:
     """Whether the observing site is unset in a resolved settings mapping —
-    i.e. latitude or longitude missing/empty (the actionable "open Settings"
-    case, as opposed to a malformed site value, which
-    :meth:`Site.from_settings` reports as a :class:`VisibilityError`)."""
+    i.e. the DEFAULT location's latitude or longitude is missing/empty (the
+    actionable "open Settings" case, as opposed to a malformed site value,
+    which :meth:`Site.from_settings` reports as a :class:`VisibilityError`).
+
+    The default location is resolved from the ``locations`` list +
+    ``default_location`` name (multi-location ticket 01,
+    :func:`~seestar_controller.visibility.site.default_location_entry`); a
+    mapping without ``locations`` falls back to the legacy flat ``site_*``
+    keys (schema v1, migration path)."""
     if not isinstance(settings, Mapping):
         return False
-    return _is_unset_setting(settings.get(SITE_LATITUDE_KEY)) or _is_unset_setting(
-        settings.get(SITE_LONGITUDE_KEY)
-    )
+    try:
+        entry = default_location_entry(settings)
+    except VisibilityError:
+        return False  # malformed default name -> from_settings reports the error
+    if entry is None:
+        # legacy flat site keys (schema v1)
+        return _is_unset_setting(settings.get(SITE_LATITUDE_KEY)) or _is_unset_setting(
+            settings.get(SITE_LONGITUDE_KEY)
+        )
+    return _is_unset_setting(entry.get("latitude")) or _is_unset_setting(entry.get("longitude"))
 
 
 __all__ = [

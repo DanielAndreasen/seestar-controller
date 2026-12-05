@@ -70,7 +70,10 @@ from .render import (
     render_timeline_png,
 )
 from .site import (
+    DEFAULT_LOCATION_KEY,
     DEFAULT_SITE_TIMEZONE,
+    LOCATION_FIELDS,
+    LOCATIONS_KEY,
     SITE_ELEVATION_KEY,
     SITE_ELEVATION_MAX_M,
     SITE_ELEVATION_MIN_M,
@@ -84,6 +87,7 @@ from .site import (
     SITE_TIMEZONE_KEY,
     Site,
     VisibilityError,
+    default_location_entry,
 )
 from .timeline import (
     MAX_TIMELINE_ENTRIES,
@@ -102,10 +106,13 @@ __all__ = [
     "ASTRO_TWILIGHT_ALT_DEG",
     "DEFAULT_DPI",
     "DEFAULT_HEIGHT_PX",
+    "DEFAULT_LOCATION_KEY",
     "DEFAULT_SITE_TIMEZONE",
     "DEFAULT_STEP_MINUTES",
     "DEFAULT_WIDTH_PX",
     "HORIZON_COLOR",
+    "LOCATIONS_KEY",
+    "LOCATION_FIELDS",
     "MAX_RENDER_PX",
     "MAX_TIMELINE_ENTRIES",
     "MOON_COLOR",
@@ -135,6 +142,7 @@ __all__ = [
     "apply_order",
     "axis_hours",
     "build_timeline",
+    "default_location_entry",
     "format_local",
     "moon_track",
     "night_grid",

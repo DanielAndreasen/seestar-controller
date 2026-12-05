@@ -20,13 +20,16 @@ What lives here:
   :class:`~zoneinfo.ZoneInfo`), :meth:`Site.local_time` (an astropy
   :class:`~astropy.time.Time` rendered as an aware local ``datetime``);
 - :meth:`Site.from_settings` — the bridge from the ui settings dict (the
-  ``site_latitude`` / ``site_longitude`` / ``site_elevation_m`` /
-  ``site_timezone`` keys persisted in ``settings.json`` by
-  :mod:`seestar_controller.ui.state`) to a :class:`Site`. The key names are
+  ``locations`` list + ``default_location`` name persisted in
+  ``settings.json`` by :mod:`seestar_controller.ui.state`, multi-location
+  ticket 01) to a :class:`Site`: the DEFAULT location of the list is
+  resolved. The legacy flat ``site_latitude`` / ``site_longitude`` /
+  ``site_elevation_m`` / ``site_timezone`` keys (schema version 1) are still
+  accepted in a plain mapping during migration. The key names are
   re-declared here (the same re-declaration pattern the repo uses for
   cross-package constants, e.g. ``ui.state.DEFAULT_KEY_PATH``) so this
   package does not import the ui shell; a test asserts the names match
-  :data:`seestar_controller.ui.state.SETTINGS_KEYS`. Latitude/longitude
+  :data:`seestar_controller.ui.state.SITE_SETTINGS_KEYS`. Latitude/longitude
   unset (``""``) raises :class:`VisibilityError` — there is no sane default
   location; elevation unset means 0 m and timezone unset means UTC.
 
@@ -50,22 +53,39 @@ import astropy.units as u
 from astropy.coordinates import EarthLocation
 from astropy.time import Time
 
-#: Settings key holding the site latitude in degrees (mirrored from
-#: :mod:`seestar_controller.ui.state` — see module docstring).
+#: Settings key holding the site latitude in degrees — LEGACY flat key of
+#: settings schema version 1, still accepted by :meth:`Site.from_settings`
+#: during migration (mirrored from :mod:`seestar_controller.ui.state` — see
+#: module docstring).
 SITE_LATITUDE_KEY = "site_latitude"
-#: Settings key holding the site longitude in degrees (mirrored).
+#: Settings key holding the site longitude in degrees (legacy, mirrored).
 SITE_LONGITUDE_KEY = "site_longitude"
-#: Settings key holding the site elevation in metres (mirrored).
+#: Settings key holding the site elevation in metres (legacy, mirrored).
 SITE_ELEVATION_KEY = "site_elevation_m"
-#: Settings key holding the site IANA timezone name (mirrored).
+#: Settings key holding the site IANA timezone name (legacy, mirrored).
 SITE_TIMEZONE_KEY = "site_timezone"
 
-#: All site settings keys, in :class:`Site` field order.
+#: All legacy site settings keys, in :class:`Site` field order.
 SITE_SETTINGS_KEYS: tuple[str, ...] = (
     SITE_LATITUDE_KEY,
     SITE_LONGITUDE_KEY,
     SITE_ELEVATION_KEY,
     SITE_TIMEZONE_KEY,
+)
+
+#: Settings key holding the named locations list (multi-location ticket 01;
+#: mirrored from :mod:`seestar_controller.ui.state`).
+LOCATIONS_KEY = "locations"
+#: Settings key holding the name of the default location (mirrored).
+DEFAULT_LOCATION_KEY = "default_location"
+
+#: The fields of one location entry, in :class:`Site` field order (name first).
+LOCATION_FIELDS: tuple[str, ...] = (
+    "name",
+    "latitude",
+    "longitude",
+    "elevation_m",
+    "timezone",
 )
 
 #: Latitude bounds, degrees.
@@ -186,44 +206,65 @@ class Site:
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any]) -> Site:
         """Build a :class:`Site` from a settings mapping (e.g.
-        :meth:`seestar_controller.ui.state.AppState.settings`).
+        :meth:`seestar_controller.ui.state.AppState.settings`) — the DEFAULT
+        location is resolved (multi-location ticket 01).
 
-        Reads the ``site_latitude`` / ``site_longitude`` / ``site_elevation_m``
-        / ``site_timezone`` keys (see :data:`SITE_SETTINGS_KEYS`). Missing
-        keys fall back to unset (``""``): latitude/longitude unset raises
-        :class:`VisibilityError` (no sane default location), elevation unset
-        means 0 m, timezone unset means UTC. Values may be strings (the
-        settings dict stores strings) or numbers; invalid values raise
-        :class:`VisibilityError`.
+        Reads the ``locations`` list + ``default_location`` name (see
+        :func:`default_location_entry`): the entry named by
+        ``default_location`` (or the first entry when the name is empty)
+        supplies ``latitude`` / ``longitude`` / ``elevation_m`` / ``timezone``
+        (see :data:`LOCATION_FIELDS`). When the mapping carries no
+        ``locations``, the legacy flat keys ``site_latitude`` /
+        ``site_longitude`` / ``site_elevation_m`` / ``site_timezone`` (see
+        :data:`SITE_SETTINGS_KEYS`, schema version 1) are accepted instead —
+        the migration path. Missing keys fall back to unset (``""``):
+        latitude/longitude unset raises :class:`VisibilityError` (no sane
+        default location), elevation unset means 0 m, timezone unset means
+        UTC. Values may be strings (the settings dict stores strings) or
+        numbers; invalid values raise :class:`VisibilityError`.
         """
         if not isinstance(settings, Mapping):
             raise VisibilityError(f"settings must be a mapping, got {settings!r}")
+        entry = default_location_entry(settings)
+        if entry is None:
+            # legacy flat site keys (schema v1) — migration path
+            entry = {
+                "latitude": settings.get(SITE_LATITUDE_KEY, ""),
+                "longitude": settings.get(SITE_LONGITUDE_KEY, ""),
+                "elevation_m": settings.get(SITE_ELEVATION_KEY, ""),
+                "timezone": settings.get(SITE_TIMEZONE_KEY, ""),
+            }
+        return cls._from_entry(entry)
+
+    @classmethod
+    def _from_entry(cls, entry: Mapping[str, Any]) -> Site:
+        """Build a :class:`Site` from one location entry mapping (the
+        :data:`LOCATION_FIELDS` keys without ``name``)."""
 
         def _raw(key: str) -> Any:
-            value = settings.get(key, "")
+            value = entry.get(key, "")
             return "" if value is None else value
 
-        lat_raw = _raw(SITE_LATITUDE_KEY)
-        lon_raw = _raw(SITE_LONGITUDE_KEY)
+        lat_raw = _raw("latitude")
+        lon_raw = _raw("longitude")
         if isinstance(lat_raw, str) and not lat_raw.strip():
             raise VisibilityError(
-                f"site latitude is not set ({SITE_LATITUDE_KEY!r} is empty) — "
-                "set the observing site in settings.json"
+                "site latitude is not set (the default location's 'latitude' is empty) — "
+                "set a location in settings.json"
             )
         if isinstance(lon_raw, str) and not lon_raw.strip():
             raise VisibilityError(
-                f"site longitude is not set ({SITE_LONGITUDE_KEY!r} is empty) — "
-                "set the observing site in settings.json"
+                "site longitude is not set (the default location's 'longitude' is empty) — "
+                "set a location in settings.json"
             )
         try:
             latitude = float(lat_raw)
             longitude = float(lon_raw)
         except (TypeError, ValueError):
             raise VisibilityError(
-                f"site latitude/longitude must be numbers, got "
-                f"{lat_raw!r} / {lon_raw!r}"
+                f"site latitude/longitude must be numbers, got {lat_raw!r} / {lon_raw!r}"
             ) from None
-        elev_raw = _raw(SITE_ELEVATION_KEY)
+        elev_raw = _raw("elevation_m")
         try:
             elevation = (
                 0.0 if isinstance(elev_raw, str) and not elev_raw.strip() else float(elev_raw)
@@ -232,7 +273,7 @@ class Site:
             raise VisibilityError(
                 f"site elevation must be a number of metres, got {elev_raw!r}"
             ) from None
-        tz_raw = _raw(SITE_TIMEZONE_KEY)
+        tz_raw = _raw("timezone")
         timezone_name = (
             DEFAULT_SITE_TIMEZONE if isinstance(tz_raw, str) and not tz_raw.strip() else str(tz_raw)
         )
@@ -248,3 +289,34 @@ class Site:
             f"site {self.latitude_deg:+.4f}° {self.longitude_deg:+.4f}° "
             f"{self.elevation_m:g} m ({self.timezone})"
         )
+
+
+def default_location_entry(settings: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Resolve the DEFAULT location entry of a settings mapping (multi-location
+    ticket 01): the ``locations`` entry named by ``default_location`` — or the
+    first entry when the name is empty/unset. Returns ``None`` when the mapping
+    carries no (usable) ``locations`` list, in which case
+    :meth:`Site.from_settings` falls back to the legacy flat ``site_*`` keys.
+
+    A non-list or non-mapping ``locations`` value is treated as absent (the
+    load path validates the real settings file; this helper must never raise
+    on a hand-built mapping). Entries that are not mappings are skipped.
+    """
+    if not isinstance(settings, Mapping):
+        return None
+    locations = settings.get(LOCATIONS_KEY)
+    if not isinstance(locations, (list, tuple)) or not locations:
+        return None
+    entries = [entry for entry in locations if isinstance(entry, Mapping)]
+    if not entries:
+        return None
+    name = settings.get(DEFAULT_LOCATION_KEY, "")
+    if isinstance(name, str) and name.strip():
+        for entry in entries:
+            if entry.get("name") == name.strip():
+                return entry
+        raise VisibilityError(
+            f"default_location {name!r} is not one of the locations "
+            f"{[entry.get('name') for entry in entries]}"
+        )
+    return entries[0]

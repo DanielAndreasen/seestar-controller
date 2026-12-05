@@ -53,8 +53,17 @@ from astropy.time import Time
 from seestar_controller import visibility
 from seestar_controller.catalog.coords import J2000Coord
 from seestar_controller.observing.queue import PlanQueue, QueueEntry
-from seestar_controller.ui.state import SETTINGS_KEYS as UI_SETTINGS_KEYS
-from seestar_controller.ui.state import AppState
+from seestar_controller.ui.state import (
+    DEFAULT_LOCATION_KEY,
+    LOCATIONS_KEY,
+    AppState,
+)
+from seestar_controller.ui.state import (
+    SETTINGS_KEYS as UI_SETTINGS_KEYS,
+)
+from seestar_controller.ui.state import (
+    SITE_SETTINGS_KEYS as UI_SITE_SETTINGS_KEYS,
+)
 from seestar_controller.visibility import (
     ASTRO_TWILIGHT_ALT_DEG,
     DEFAULT_STEP_MINUTES,
@@ -65,6 +74,7 @@ from seestar_controller.visibility import (
     TwilightTimes,
     VisibilityError,
     altitude_curves,
+    default_location_entry,
     moon_track,
     night_grid,
     night_window,
@@ -269,7 +279,85 @@ def test_site_local_time():
     assert local2.utcoffset() == datetime.timedelta(hours=2)
 
 
-def test_site_from_settings():
+MUNICH_SETTINGS_LOCATIONS = {
+    LOCATIONS_KEY: [
+        {
+            "name": "Home",
+            "latitude": "48.1373",
+            "longitude": "11.5755",
+            "elevation_m": "520",
+            "timezone": "Europe/Berlin",
+        },
+        {
+            "name": "Travel",
+            "latitude": "-33.8688",
+            "longitude": "151.209",
+            "elevation_m": "58",
+            "timezone": "Australia/Sydney",
+        },
+    ],
+    DEFAULT_LOCATION_KEY: "Home",
+}
+
+
+def test_site_from_settings_resolves_the_default_location():
+    # multi-location ticket 01: the DEFAULT location of the list is resolved
+    settings = dict(MUNICH_SETTINGS_LOCATIONS)
+    assert Site.from_settings(settings) == Site(48.1373, 11.5755, 520.0, "Europe/Berlin")
+    # switching the default (travelling) switches the resolved site
+    assert Site.from_settings({**settings, DEFAULT_LOCATION_KEY: "Travel"}) == Site(
+        -33.8688, 151.209, 58.0, "Australia/Sydney"
+    )
+    # an empty default name resolves to the FIRST location
+    assert Site.from_settings({**settings, DEFAULT_LOCATION_KEY: ""}) == Site(
+        48.1373, 11.5755, 520.0, "Europe/Berlin"
+    )
+    # elevation/timezone unset in the entry -> 0 m / UTC; numbers accepted too
+    sparse = {
+        LOCATIONS_KEY: [{"name": "A", "latitude": 48.1373, "longitude": 11.5755}],
+        DEFAULT_LOCATION_KEY: "A",
+    }
+    assert Site.from_settings(sparse) == Site(48.1373, 11.5755, 0.0, "UTC")
+    # default location without coordinates -> error (no sane default location)
+    with pytest.raises(VisibilityError):
+        Site.from_settings(
+            {
+                LOCATIONS_KEY: [{"name": "A", "latitude": "", "longitude": "11.5755"}],
+                DEFAULT_LOCATION_KEY: "A",
+            }
+        )
+    with pytest.raises(VisibilityError):
+        Site.from_settings(
+            {
+                LOCATIONS_KEY: [{"name": "A", "latitude": "48.0", "longitude": "abc"}],
+                DEFAULT_LOCATION_KEY: "A",
+            }
+        )
+    # a default name that is not in the list -> error
+    with pytest.raises(VisibilityError):
+        Site.from_settings({**settings, DEFAULT_LOCATION_KEY: "Nope"})
+    with pytest.raises(VisibilityError):
+        Site.from_settings("not a mapping")  # ty: ignore[invalid-argument-type]
+
+
+def test_default_location_entry_helper():
+    settings = dict(MUNICH_SETTINGS_LOCATIONS)
+    entry = default_location_entry(settings)
+    assert entry is not None and entry["name"] == "Home"
+    entry = default_location_entry({**settings, DEFAULT_LOCATION_KEY: "Travel"})
+    assert entry is not None and entry["name"] == "Travel"
+    entry = default_location_entry({**settings, DEFAULT_LOCATION_KEY: ""})
+    assert entry is not None and entry["name"] == "Home"
+    assert default_location_entry({}) is None  # no locations -> legacy fallback
+    assert default_location_entry({LOCATIONS_KEY: "junk"}) is None
+    assert default_location_entry({LOCATIONS_KEY: [42]}) is None
+    with pytest.raises(VisibilityError):
+        default_location_entry({**settings, DEFAULT_LOCATION_KEY: "Nope"})
+    assert default_location_entry("not a mapping") is None  # ty: ignore[invalid-argument-type]
+
+
+def test_site_from_settings_accepts_legacy_flat_site_keys():
+    # schema v1 migration path: a plain mapping with the flat site_* keys
     settings = {
         "site_latitude": "48.1373",
         "site_longitude": "11.5755",
@@ -290,32 +378,67 @@ def test_site_from_settings():
         Site.from_settings({"site_latitude": "48.0", "site_longitude": "abc"})
     with pytest.raises(VisibilityError):
         Site.from_settings({"site_latitude": "48.0", "site_longitude": "11.0", "site_elevation_m": "x"})
-    with pytest.raises(VisibilityError):
-        Site.from_settings("not a mapping")  # ty: ignore[invalid-argument-type]
 
 
 def test_site_settings_key_names_match_ui_state():
-    # the visibility package re-declares the settings key names (same pattern
-    # as ui.state.DEFAULT_KEY_PATH) — they must match ui.state.SETTINGS_KEYS
-    assert set(SITE_SETTINGS_KEYS) <= set(UI_SETTINGS_KEYS)
+    # the visibility package re-declares the LEGACY flat site key names (schema
+    # v1, migration-only — same pattern as ui.state.DEFAULT_KEY_PATH): they must
+    # match ui.state.SITE_SETTINGS_KEYS and are NOT settings keys anymore
+    assert SITE_SETTINGS_KEYS == UI_SITE_SETTINGS_KEYS
+    assert not set(SITE_SETTINGS_KEYS) & set(UI_SETTINGS_KEYS)
+    assert {LOCATIONS_KEY, DEFAULT_LOCATION_KEY} <= set(UI_SETTINGS_KEYS)
 
 
 def test_site_from_app_state_settings_round_trip(tmp_path):
     settings_file = tmp_path / "config" / "settings.json"
     state = AppState(settings_file)
     with pytest.raises(VisibilityError):
-        Site.from_settings(state.settings)  # fresh install: site unset
-    state.set_setting("site_latitude", "48.1373")
-    state.set_setting("site_longitude", "11.5755")
-    state.set_setting("site_elevation_m", "520")
-    state.set_setting("site_timezone", "UTC")
+        Site.from_settings(state.settings)  # fresh install: no locations yet
+    state.set_setting(
+        LOCATIONS_KEY,
+        [
+            {
+                "name": "Home",
+                "latitude": "48.1373",
+                "longitude": "11.5755",
+                "elevation_m": "520",
+                "timezone": "Europe/Berlin",
+            },
+            {
+                "name": "Travel",
+                "latitude": "-33.8688",
+                "longitude": "151.209",
+                "elevation_m": "58",
+                "timezone": "Australia/Sydney",
+            },
+        ],
+    )
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == "Home"  # auto-default
+    state.set_setting(DEFAULT_LOCATION_KEY, "Travel")
     state.save()
     loaded = AppState(settings_file).load()
+    # the planner functions accept the settings mapping directly as the site —
+    # they resolve the DEFAULT location
     site = Site.from_settings(loaded.settings)
-    assert site == Site(48.1373, 11.5755, 520.0, "UTC")
-    # the planner functions accept the settings mapping directly as the site
+    assert site == Site(-33.8688, 151.209, 58.0, "Australia/Sydney")
     curves = altitude_curves([COORD_M42], loaded.settings, NIGHT)
     assert len(curves) == 1
+    # switching the default back at any time (travelling home)
+    loaded.set_setting(DEFAULT_LOCATION_KEY, "Home")
+    assert Site.from_settings(loaded.settings) == Site(48.1373, 11.5755, 520.0, "Europe/Berlin")
+    # a v1 settings file migrates its flat site keys into the first location
+    settings_file.write_text(
+        """{
+          "schema_version": 1,
+          "settings": {
+            "site_latitude": "48.1373", "site_longitude": "11.5755",
+            "site_elevation_m": "520", "site_timezone": "Europe/Berlin"
+          }
+        }""",
+        encoding="utf-8",
+    )
+    migrated = AppState(settings_file).load()
+    assert Site.from_settings(migrated.settings) == Site(48.1373, 11.5755, 520.0, "Europe/Berlin")
 
 
 # --- night window + grid ---------------------------------------------------------------------
@@ -333,11 +456,15 @@ def test_night_window_is_local_noon_to_local_noon():
 
 
 def test_night_window_accepts_settings_mapping_and_datetime():
+    # locations-based mapping: the default location (UTC here) is resolved
     settings = {
-        "site_latitude": "48.1373",
-        "site_longitude": "11.5755",
-        "site_elevation_m": "520",
-        "site_timezone": "UTC",
+        LOCATIONS_KEY: [
+            {"name": "Munich", "latitude": "48.1373", "longitude": "11.5755",
+             "elevation_m": "520", "timezone": "UTC"},
+            {"name": "Sydney", "latitude": "-33.8688", "longitude": "151.209",
+             "elevation_m": "58", "timezone": "Australia/Sydney"},
+        ],
+        DEFAULT_LOCATION_KEY: "Munich",
     }
     start, end = night_window(settings, datetime.datetime(2025, 3, 20, 23, 30, tzinfo=datetime.UTC))
     assert start == Time("2025-03-20T12:00:00", scale="utc")
@@ -418,6 +545,7 @@ def test_twilight_times_polar_day_are_none():
 
 
 def test_twilight_times_accept_settings_mapping():
+    # legacy flat site keys still accepted (migration path)
     settings = {
         "site_latitude": "48.1373",
         "site_longitude": "11.5755",

@@ -190,6 +190,84 @@ def test_renders_plot_png_model_and_suggested_order(qapp):
         pump(qapp)
 
 
+def test_renders_with_locations_mapping_and_resolves_the_default(qapp):
+    """Multi-location ticket 01: a locations-based settings mapping renders
+    through the DEFAULT location (Site.from_settings resolves it); switching
+    ``default_location`` and refreshing re-renders at the other site."""
+    from seestar_controller.visibility import Site
+
+    settings = {
+        "locations": [
+            {
+                "name": "Home",
+                "latitude": "48.1373",
+                "longitude": "11.5755",
+                "elevation_m": "520",
+                "timezone": "Europe/Berlin",
+            },
+            {
+                "name": "Travel",
+                "latitude": "-33.8688",
+                "longitude": "151.209",
+                "elevation_m": "58",
+                "timezone": "Australia/Sydney",
+            },
+        ],
+        "default_location": "Home",
+    }
+    qc = _controller()
+    view = _view(qc, settings=lambda: settings)
+    try:
+        assert wait_until(qapp, lambda: not view.busy and view.model is not None)
+        model = view.model
+        assert model is not None
+        assert model.site == Site(48.1373, 11.5755, 520.0, "Europe/Berlin")
+        assert view.png_bytes.startswith(PNG_MAGIC)
+        # travelling: switch the default and refresh -> the render follows
+        settings["default_location"] = "Travel"
+        view.refresh()
+
+        def _at_travel_site() -> bool:
+            model = view.model
+            return (
+                not view.busy
+                and model is not None
+                and model.site == Site(-33.8688, 151.209, 58.0, "Australia/Sydney")
+            )
+
+        assert wait_until(qapp, _at_travel_site)
+        assert view.png_bytes.startswith(PNG_MAGIC)
+        assert view.status_label.property("error") is False
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
+def test_unset_default_location_shows_the_open_settings_placeholder(qapp):
+    """A locations list whose default has no coordinates is the unset-site
+    case: the actionable placeholder (with the Open Settings button)."""
+    settings = {
+        "locations": [{"name": "Empty", "latitude": "", "longitude": "", "elevation_m": "", "timezone": ""}],
+        "default_location": "Empty",
+    }
+    calls: list[str] = []
+    view = _view(
+        PlanQueueController(),
+        settings=lambda: settings,
+        on_open_settings=lambda: calls.append("open"),
+    )
+    try:
+        assert wait_until(qapp, lambda: not view.busy)
+        assert view.model is None
+        assert "Set your observing site" in view.placeholder_label.text()
+        assert not view.open_settings_button.isHidden()
+        view.open_settings_button.click()
+        assert calls == ["open"]
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
 def test_apply_button_reorders_the_plan_queue(qapp):
     qc = _controller()
     view = _view(qc)

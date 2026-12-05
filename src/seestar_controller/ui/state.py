@@ -18,18 +18,22 @@ What lives here:
 - the dark-theme flag (default :data:`DEFAULT_DARK_THEME` = ``True`` —
   night-time use must not blind the user);
 - the settings dict (``scope_ip``, ``key_path``, ``project_root``,
-  ``last_project``, ``photometry_comp_search_radius_deg``, and the observing
-  site ``site_latitude`` / ``site_longitude`` / ``site_elevation_m`` /
-  ``site_timezone`` used by the visibility planner) with defaults +
-  validation. ``project_root`` defaults to **unset** (``""`` — projects-view
+  ``last_project``, ``photometry_comp_search_radius_deg``, and the named
+  **locations** list + ``default_location`` name used by the visibility
+  planner — multi-location ticket 01) with defaults + validation.
+  ``project_root`` defaults to **unset** (``""`` — projects-view
   ticket 02): the project controller then falls back to the store default
   (:func:`seestar_controller.store.default_project_root`, i.e.
   ``SEESTAR_PROJECT_ROOT`` > ``~/SeestarProjects/``, created on demand), so a
   fresh install never hard-errors on a not-yet-existing default root. The
-  site keys likewise default to unset (``""`` — no sane default location;
-  ``site_timezone`` defaults to ``"UTC"``); since visibility-planner issue 03
-  they are editable in the settings dialog's "Observing site" group (see
-  :data:`EDITABLE_SETTINGS_KEYS` / :data:`SITE_SETTINGS_KEYS`);
+  ``locations`` list defaults to empty and ``default_location`` to ``""``
+  (no sane default location); the settings dialog edits them in its
+  "Locations" section (see :data:`EDITABLE_SETTINGS_KEYS` /
+  :data:`LOCATIONS_KEY` / :data:`DEFAULT_LOCATION_KEY`). On upgrade from
+  schema version 1 the legacy single-site keys (``site_latitude`` /
+  ``site_longitude`` / ``site_elevation_m`` / ``site_timezone``, see
+  :data:`SITE_SETTINGS_KEYS`) are migrated into the first location, which
+  becomes the default (see :meth:`AppState.load`);
 - persistence: one JSON file at ``~/.config/seestar-controller/settings.json``
   (the app config dir — the same dir as the PEM key and the protocol log;
   re-declared here because this package must not import
@@ -38,10 +42,11 @@ What lives here:
   explicit-arg > env-var > default precedence as ``SEESTAR_KEY_PATH`` /
   ``SEESTAR_CACHE_DIR`` / ``SEESTAR_PROJECT_ROOT``.
 
-On-disk shape (``schema_version`` :data:`SETTINGS_SCHEMA_VERSION`)::
+On-disk shape (``schema_version`` :data:`SETTINGS_SCHEMA_VERSION`, currently
+2; version-1 files are migrated on load, see :meth:`AppState.load`)::
 
     {
-      "schema_version": 1,
+      "schema_version": 2,
       "current_view": "observe",
       "dark_theme": true,
       "window": {"width": 1280, "height": 800, "x": null, "y": null},
@@ -51,12 +56,20 @@ On-disk shape (``schema_version`` :data:`SETTINGS_SCHEMA_VERSION`)::
         "project_root": "",                              # unset -> store default (projects-view 02)
         "last_project": "",                              # unset placeholder (projects-view 01)
         "photometry_comp_search_radius_deg": "0.5",      # catalog-assist cone radius (issue 08: ~S50 FOV)
-        "site_latitude": "",                             # unset -> no default location (visibility 01)
-        "site_longitude": "",                            # unset -> no default location (visibility 01)
-        "site_elevation_m": "",                          # unset -> 0 m (visibility 01)
-        "site_timezone": "UTC"                           # IANA name of the night date (visibility 01)
+        "locations": [                                   # named locations (multi-location 01)
+          {"name": "Default", "latitude": "48.1373", "longitude": "11.5755",
+           "elevation_m": "520", "timezone": "Europe/Berlin"}
+        ],
+        "default_location": "Default"                    # name of the default location
       }
     }
+
+Schema version 1 (visibility-planner ticket 01) stored the single observing
+site as flat ``site_latitude`` / ``site_longitude`` / ``site_elevation_m`` /
+``site_timezone`` keys; :meth:`AppState.load` migrates them into the first
+location (named :data:`MIGRATED_LOCATION_NAME`) marked as default, and
+:func:`seestar_controller.visibility.site.Site.from_settings` still accepts
+the legacy keys in a plain mapping during migration.
 
 Robustness (documented choice): :meth:`AppState.load` NEVER raises for a
 missing, unreadable, corrupt, or wrongly-shaped settings file — every field
@@ -93,9 +106,15 @@ SETTINGS_FILE_NAME = "settings.json"
 #: explicit-arg > env-var > default precedence as the key path / cache dir).
 SETTINGS_PATH_ENV_VAR = "SEESTAR_SETTINGS_PATH"
 
-#: Version of the on-disk settings schema; a file with any other version is
-#: treated as corrupt and falls back to defaults.
-SETTINGS_SCHEMA_VERSION = 1
+#: Version of the on-disk settings schema written by this code; a file with
+#: any version not in :data:`ACCEPTED_SCHEMA_VERSIONS` is treated as corrupt
+#: and falls back to defaults.
+SETTINGS_SCHEMA_VERSION = 2
+
+#: Schema versions accepted on load: the current one plus the legacy version 1
+#: (the flat single-site ``site_*`` keys, migrated into ``locations`` on load —
+#: see :meth:`AppState.load`).
+ACCEPTED_SCHEMA_VERSIONS: tuple[int, ...] = (1, SETTINGS_SCHEMA_VERSION)
 
 #: Default PEM key path mirrored into the settings defaults — the same value
 #: as ``seestar_controller.link.keys.DEFAULT_KEY_PATH`` (re-declared, see
@@ -155,40 +174,39 @@ MAX_WINDOW_COORD = 32768
 #: Dark theme is ON by default (night-time observing).
 DEFAULT_DARK_THEME = True
 
-#: The keys of the settings dict.
+#: The keys of the settings dict. ``locations`` (before ``default_location``,
+#: so load can validate the default against the loaded list) holds the named
+#: locations; ``default_location`` holds the name of the default one.
 SETTINGS_KEYS: tuple[str, ...] = (
     "scope_ip",
     "key_path",
     "project_root",
     "last_project",
     "photometry_comp_search_radius_deg",
-    "site_latitude",
-    "site_longitude",
-    "site_elevation_m",
-    "site_timezone",
+    "locations",
+    "default_location",
 )
 
-#: The settings keys the settings DIALOG edits (user-facing entry rows).
+#: The settings keys the settings DIALOG edits as plain entry rows.
 #: ``last_project`` is app-managed (written by the project controller when a
 #: project is opened, see :mod:`.project_controller`) — it is persisted with
 #: the rest of the settings but not shown as an editable dialog row. The
-#: ``site_*`` keys (the observing site, visibility planner ticket 01) ARE
-#: dialog-editable too (visibility-planner issue 03) — see
-#: :data:`SITE_SETTINGS_KEYS`.
+#: ``locations`` / ``default_location`` keys are edited through the dialog's
+#: dedicated "Locations" section (list + add/edit/delete + default picker,
+#: multi-location ticket 01), not as plain rows.
 EDITABLE_SETTINGS_KEYS: tuple[str, ...] = (
     "scope_ip",
     "key_path",
     "project_root",
     "photometry_comp_search_radius_deg",
-    "site_latitude",
-    "site_longitude",
-    "site_elevation_m",
-    "site_timezone",
 )
 
-#: The observing-site keys among :data:`EDITABLE_SETTINGS_KEYS` (visibility
-#: planner ticket 01, issue 03) — the settings dialog shows them in their own
-#: "Observing site" preferences group. Mirrors
+#: The legacy single-site settings keys of schema version 1 (visibility
+#: planner ticket 01) — NOT part of :data:`SETTINGS_KEYS` anymore; they are
+#: migrated into the first location by :meth:`AppState.load` and still
+#: accepted by
+#: :meth:`seestar_controller.visibility.site.Site.from_settings` when a plain
+#: mapping carries them (migration path). Mirrors
 #: :data:`seestar_controller.visibility.site.SITE_SETTINGS_KEYS` (the same
 #: re-declaration pattern as the other cross-package constants; a test asserts
 #: the names match).
@@ -198,6 +216,30 @@ SITE_SETTINGS_KEYS: tuple[str, ...] = (
     "site_elevation_m",
     "site_timezone",
 )
+
+#: Settings key holding the list of named locations (each a mapping with the
+#: :data:`LOCATION_FIELDS` keys, values as normalized strings — the same
+#: string form the flat settings use).
+LOCATIONS_KEY = "locations"
+
+#: Settings key holding the name of the default location (the one
+#: :meth:`seestar_controller.visibility.site.Site.from_settings` resolves).
+DEFAULT_LOCATION_KEY = "default_location"
+
+#: The fields of one location entry, in order.
+LOCATION_FIELDS: tuple[str, ...] = (
+    "name",
+    "latitude",
+    "longitude",
+    "elevation_m",
+    "timezone",
+)
+
+#: The name given to the location migrated from the legacy v1 ``site_*`` keys.
+MIGRATED_LOCATION_NAME = "Default"
+
+#: Longest accepted location name (characters, after stripping).
+MAX_LOCATION_NAME_LEN = 64
 
 #: Default catalog-assist comp-search radius, in degrees (photometry ticket
 #: 02) — a sane cone around the target for standard-star suggestions. Issue
@@ -224,27 +266,28 @@ SITE_LONGITUDE_MAX_DEG = 180.0
 SITE_ELEVATION_MIN_M = -500.0
 SITE_ELEVATION_MAX_M = 9000.0
 
-#: Default observing-site timezone (an IANA name) when unset is not allowed —
-#: the night date is expressed in this timezone (visibility planner 01).
+#: Default observing-site timezone (an IANA name) when a location leaves it
+#: unset — the night date is expressed in this timezone (visibility planner 01).
 DEFAULT_SITE_TIMEZONE = "UTC"
 
 #: The default settings dict (``scope_ip`` empty = unset placeholder, see
 #: docs/wiki/assumptions.md). ``project_root`` is empty (unset) on a fresh
 #: install — the project controller falls back to the store default root
 #: (:data:`DEFAULT_PROJECT_ROOT` / ``SEESTAR_PROJECT_ROOT``), created on
-#: demand (projects-view ticket 02). The ``site_*`` keys are empty (unset) on
-#: a fresh install — there is no sane default location — except
-#: ``site_timezone``, which defaults to UTC.
-DEFAULT_SETTINGS: dict[str, str] = {
+#: demand (projects-view ticket 02). ``locations`` is empty and
+#: ``default_location`` unset on a fresh install — there is no sane default
+#: location (multi-location ticket 01; the visibility planner's
+#: :meth:`~seestar_controller.visibility.site.Site.from_settings` raises when
+#: the default location has no coordinates, and the timeline view shows the
+#: actionable "open Settings" placeholder then).
+DEFAULT_SETTINGS: dict[str, Any] = {
     "scope_ip": "",
     "key_path": str(DEFAULT_KEY_PATH),
     "project_root": "",
     "last_project": "",
     "photometry_comp_search_radius_deg": f"{DEFAULT_COMP_SEARCH_RADIUS_DEG:g}",
-    "site_latitude": "",
-    "site_longitude": "",
-    "site_elevation_m": "",
-    "site_timezone": DEFAULT_SITE_TIMEZONE,
+    LOCATIONS_KEY: [],
+    DEFAULT_LOCATION_KEY: "",
 }
 
 #: A scope address: an IPv4 address or a hostname (labels of letters, digits,
@@ -467,49 +510,51 @@ def _validate_number_setting(
     return f"{number:g}"
 
 
-def validate_site_latitude(value: Any) -> str:
+def validate_site_latitude(value: Any, *, name: str = "site_latitude") -> str:
     """Validate the ``site_latitude`` setting (visibility planner ticket 01):
     unset (``""``) or a latitude in degrees ``[-90, 90]`` (string or number),
     normalized to its ``%g`` string form. Raises
     :class:`SettingsValidationError` otherwise. Public because the
-    settings-dialog layer (:mod:`.settings`) may reuse it.
+    settings-dialog layer (:mod:`.settings`) and the location entries
+    (:func:`validate_location`, multi-location ticket 01 — via the ``name``
+    override, so the error names the location field) reuse it.
     """
     return _validate_number_setting(
-        value, "site_latitude", minimum=SITE_LATITUDE_MIN_DEG, maximum=SITE_LATITUDE_MAX_DEG
+        value, name, minimum=SITE_LATITUDE_MIN_DEG, maximum=SITE_LATITUDE_MAX_DEG
     )
 
 
-def validate_site_longitude(value: Any) -> str:
+def validate_site_longitude(value: Any, *, name: str = "site_longitude") -> str:
     """Validate the ``site_longitude`` setting (visibility planner ticket 01):
     unset (``""``) or a longitude in degrees ``[-180, 180]`` (east positive),
     normalized to its ``%g`` string form. Raises
-    :class:`SettingsValidationError` otherwise.
+    :class:`SettingsValidationError` otherwise. The ``name`` override lets
+    :func:`validate_location` reuse it field-named.
     """
     return _validate_number_setting(
-        value, "site_longitude", minimum=SITE_LONGITUDE_MIN_DEG, maximum=SITE_LONGITUDE_MAX_DEG
+        value, name, minimum=SITE_LONGITUDE_MIN_DEG, maximum=SITE_LONGITUDE_MAX_DEG
     )
 
 
-def validate_site_elevation_m(value: Any) -> str:
+def validate_site_elevation_m(value: Any, *, name: str = "site_elevation_m") -> str:
     """Validate the ``site_elevation_m`` setting (visibility planner ticket 01):
     unset (``""`` — the planner then uses 0 m) or an elevation in metres in
     ``[-500, 9000]`` (below the Dead Sea shore to above Mt Everest), normalized
     to its ``%g`` string form. Raises :class:`SettingsValidationError`
-    otherwise.
+    otherwise. The ``name`` override lets :func:`validate_location` reuse it
+    field-named.
     """
     return _validate_number_setting(
-        value, "site_elevation_m", minimum=SITE_ELEVATION_MIN_M, maximum=SITE_ELEVATION_MAX_M
+        value, name, minimum=SITE_ELEVATION_MIN_M, maximum=SITE_ELEVATION_MAX_M
     )
 
 
-def validate_site_timezone(value: Any) -> str:
-    """Validate the ``site_timezone`` setting (visibility planner ticket 01):
-    unset (``""`` — the planner then uses UTC) or a valid IANA timezone name
+def _validate_timezone_name(value: Any, name: str) -> str:
+    """Validate an IANA timezone name under the given setting/field ``name``:
+    unset (``""`` — the planner then uses UTC) or a valid IANA name
     (``"UTC"`` always works, no tzdata needed; any other name must resolve
     through :class:`zoneinfo.ZoneInfo` on this machine). Returns the stripped
-    name. Raises :class:`SettingsValidationError` otherwise.
-    """
-    name = "site_timezone"
+    name. Raises :class:`SettingsValidationError` otherwise."""
     if not isinstance(value, str) or isinstance(value, bool):
         raise SettingsValidationError(f"{name} must be a string, got {value!r}")
     tz = value.strip()
@@ -524,6 +569,174 @@ def validate_site_timezone(value: Any) -> str:
             f"{name} {value!r} is not a valid IANA timezone name ({exc})"
         ) from exc
     return tz
+
+
+def validate_site_timezone(value: Any, *, name: str = "site_timezone") -> str:
+    """Validate the ``site_timezone`` setting (visibility planner ticket 01):
+    unset (``""`` — the planner then uses UTC) or a valid IANA timezone name
+    (``"UTC"`` always works, no tzdata needed; any other name must resolve
+    through :class:`zoneinfo.ZoneInfo` on this machine). Returns the stripped
+    name. Raises :class:`SettingsValidationError` otherwise. The ``name``
+    override lets :func:`validate_location` reuse it field-named.
+    """
+    return _validate_timezone_name(value, name)
+
+
+def validate_location_name(value: Any) -> str:
+    """Validate a location ``name`` (multi-location ticket 01): a non-empty
+    string of at most :data:`MAX_LOCATION_NAME_LEN` characters (after
+    stripping), with no control characters or newlines. Returns the stripped
+    name. Raises :class:`SettingsValidationError` otherwise.
+    """
+    if not isinstance(value, str) or isinstance(value, bool):
+        raise SettingsValidationError(f"location name must be a string, got {value!r}")
+    name = value.strip()
+    if not name:
+        raise SettingsValidationError("location name must not be empty")
+    if len(name) > MAX_LOCATION_NAME_LEN:
+        raise SettingsValidationError(
+            f"location name must be at most {MAX_LOCATION_NAME_LEN} characters, got {value!r}"
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+        raise SettingsValidationError(
+            f"location name must not contain control characters, got {value!r}"
+        )
+    return name
+
+
+def validate_location(value: Any) -> dict[str, str]:
+    """Validate one location entry (multi-location ticket 01): a mapping with
+    exactly the :data:`LOCATION_FIELDS` keys — ``name`` plus the observing-site
+    fields ``latitude`` / ``longitude`` / ``elevation_m`` / ``timezone``, each
+    validated by the matching :func:`validate_site_*` validator (so unset
+    ``""`` is allowed for the numeric fields and the timezone, exactly like
+    the legacy flat site keys). Returns the normalized entry (a fresh dict
+    with the normalized string values). Raises
+    :class:`SettingsValidationError` on a non-mapping, an unknown/missing
+    field, or an invalid field value.
+    """
+    if not isinstance(value, Mapping):
+        raise SettingsValidationError(f"location must be a mapping, got {value!r}")
+    unknown = sorted(set(value) - set(LOCATION_FIELDS))
+    if unknown:
+        raise SettingsValidationError(
+            f"location has unknown fields {unknown} — valid fields are {list(LOCATION_FIELDS)}"
+        )
+    missing = [field for field in LOCATION_FIELDS if field not in value]
+    if missing:
+        raise SettingsValidationError(f"location is missing fields {missing}")
+    return {
+        "name": validate_location_name(value["name"]),
+        # reuse the site validators, with the error naming the location field
+        "latitude": validate_site_latitude(value["latitude"], name="latitude"),
+        "longitude": validate_site_longitude(value["longitude"], name="longitude"),
+        "elevation_m": validate_site_elevation_m(value["elevation_m"], name="elevation_m"),
+        "timezone": validate_site_timezone(value["timezone"], name="timezone"),
+    }
+
+
+def validate_location_field(field: str, value: Any) -> str:
+    """Validate ONE field of a location entry by reusing the matching
+    :func:`validate_location_name` / :func:`validate_site_*` validator with a
+    field-named error message (``latitude``, not the legacy
+    ``site_latitude``) — the dialog's per-field live validation uses this.
+    Raises :class:`SettingsValidationError` for an unknown field or an
+    invalid value.
+    """
+    if field == "name":
+        return validate_location_name(value)
+    if field == "latitude":
+        return validate_site_latitude(value, name="latitude")
+    if field == "longitude":
+        return validate_site_longitude(value, name="longitude")
+    if field == "elevation_m":
+        return validate_site_elevation_m(value, name="elevation_m")
+    if field == "timezone":
+        return validate_site_timezone(value, name="timezone")
+    raise SettingsValidationError(
+        f"unknown location field {field!r} — valid fields are {list(LOCATION_FIELDS)}"
+    )
+
+
+def validate_locations(value: Any) -> list[dict[str, str]]:
+    """Validate the ``locations`` setting (multi-location ticket 01): a list
+    (or tuple) of location entries, each validated by :func:`validate_location`,
+    with unique names. Returns a fresh normalized list of entry dicts (the
+    empty list is allowed — no locations yet). Raises
+    :class:`SettingsValidationError` otherwise.
+    """
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise SettingsValidationError(f"locations must be a list, got {value!r}")
+    locations: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        entry = validate_location(item)
+        if entry["name"] in seen:
+            raise SettingsValidationError(f"duplicate location name {entry['name']!r}")
+        seen.add(entry["name"])
+        locations.append(entry)
+    return locations
+
+
+def validate_default_location(value: Any, locations: Any) -> str:
+    """Validate the ``default_location`` setting (multi-location ticket 01)
+    against the given ``locations`` list: the name of one of the locations,
+    or ``""`` when there are no locations. Returns the stripped name. Raises
+    :class:`SettingsValidationError` otherwise.
+    """
+    if not isinstance(value, str) or isinstance(value, bool):
+        raise SettingsValidationError(f"default_location must be a string, got {value!r}")
+    name = value.strip()
+    names = [entry["name"] for entry in validate_locations(locations)]
+    if not names:
+        if name:
+            raise SettingsValidationError(
+                f"default_location {value!r} names a location, but there are no locations"
+            )
+        return ""
+    if name not in names:
+        raise SettingsValidationError(
+            f"default_location {value!r} is not one of the locations {names}"
+        )
+    return name
+
+
+def _is_unset(value: Any) -> bool:
+    """Whether a raw setting value is "unset" (None or an empty/whitespace
+    string)."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def migrate_legacy_site_settings(settings: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Migrate the legacy v1 flat site keys (``site_latitude`` /
+    ``site_longitude`` / ``site_elevation_m`` / ``site_timezone``, see
+    :data:`SITE_SETTINGS_KEYS`) into a ``locations`` list + ``default_location``
+    (multi-location ticket 01): the single site becomes the first location
+    (named :data:`MIGRATED_LOCATION_NAME`) and the default.
+
+    Returns ``{"locations": [entry], "default_location": name}`` when both a
+    latitude and a longitude are set (and valid), else ``None`` (nothing to
+    migrate — a site without coordinates is no location; invalid values are
+    dropped, like any invalid setting on load). Public because the settings
+    layer (:mod:`.settings`) reuses it for candidate mappings.
+    """
+    lat_raw = settings.get("site_latitude", "")
+    lon_raw = settings.get("site_longitude", "")
+    if _is_unset(lat_raw) or _is_unset(lon_raw):
+        return None
+    try:
+        entry = validate_location(
+            {
+                "name": MIGRATED_LOCATION_NAME,
+                "latitude": lat_raw,
+                "longitude": lon_raw,
+                "elevation_m": settings.get("site_elevation_m", ""),
+                "timezone": settings.get("site_timezone", ""),
+            }
+        )
+    except SettingsValidationError:
+        return None
+    return {LOCATIONS_KEY: [entry], DEFAULT_LOCATION_KEY: entry["name"]}
 
 
 def _atomic_write_json(path: Path, obj: Any) -> Path:
@@ -558,6 +771,16 @@ def _atomic_write_json(path: Path, obj: Any) -> Path:
     return path
 
 
+def _copy_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of a settings dict in which the ``locations`` list (and each of
+    its entries) is copied too — callers can never mutate the stored list."""
+    copied = dict(settings)
+    locations = copied.get(LOCATIONS_KEY)
+    if isinstance(locations, list):
+        copied[LOCATIONS_KEY] = [dict(entry) if isinstance(entry, Mapping) else entry for entry in locations]
+    return copied
+
+
 class AppState:
     """The pure-Python application state: current view, window geometry,
     dark-theme flag, and the settings dict, with JSON persistence.
@@ -589,7 +812,7 @@ class AppState:
             "x": None,
             "y": None,
         }
-        self._settings: dict[str, str] = dict(DEFAULT_SETTINGS)
+        self._settings: dict[str, Any] = _copy_settings(DEFAULT_SETTINGS)
 
     # -- navigation -----------------------------------------------------------
 
@@ -690,23 +913,27 @@ class AppState:
     # -- settings dict --------------------------------------------------------
 
     @property
-    def settings(self) -> dict[str, str]:
+    def settings(self) -> dict[str, Any]:
         """A copy of the settings dict (``scope_ip``, ``key_path``,
         ``project_root``, ``last_project``,
-        ``photometry_comp_search_radius_deg``, ``site_latitude``,
-        ``site_longitude``, ``site_elevation_m``, ``site_timezone``)."""
-        return dict(self._settings)
+        ``photometry_comp_search_radius_deg``, ``locations``,
+        ``default_location``) — the ``locations`` entries are copied too, so
+        the caller can never mutate the stored list."""
+        return _copy_settings(self._settings)
 
-    def get_setting(self, key: str) -> str:
+    def get_setting(self, key: str) -> Any:
         """The value of one settings ``key``; raises
         :class:`SettingsValidationError` for an unknown key."""
         if key not in SETTINGS_KEYS:
             raise SettingsValidationError(
                 f"unknown setting {key!r} — valid settings are {', '.join(SETTINGS_KEYS)}"
             )
-        return self._settings[key]
+        value = self._settings[key]
+        if key == LOCATIONS_KEY:
+            return [dict(entry) for entry in value]
+        return value
 
-    def set_setting(self, key: str, value: Any) -> str:
+    def set_setting(self, key: str, value: Any) -> Any:
         """Set one settings ``key`` to ``value`` (validated); returns it.
 
         - ``scope_ip`` — empty string (unset) or an IPv4 address / hostname;
@@ -717,13 +944,13 @@ class AppState:
         - ``photometry_comp_search_radius_deg`` — a number of degrees in
           ``(0, MAX_COMP_SEARCH_RADIUS_DEG]`` (string or number), normalized
           to its ``%g`` string form;
-        - ``site_latitude`` / ``site_longitude`` — unset (``""``) or a number
-          of degrees in ``[-90, 90]`` / ``[-180, 180]``, normalized to its
-          ``%g`` string form (the observing site, visibility planner 01);
-        - ``site_elevation_m`` — unset (``""``) or a number of metres in
-          ``[-500, 9000]``, normalized to its ``%g`` string form;
-        - ``site_timezone`` — unset (``""``) or a valid IANA timezone name
-          (``"UTC"`` needs no tzdata).
+        - ``locations`` — a list of location entries, each validated by
+          :func:`validate_location` (unique names); when the current
+          ``default_location`` is not among the new names it is reset to the
+          first location (or ``""`` when the list becomes empty);
+        - ``default_location`` — the name of one of the current
+          ``locations`` (see :func:`validate_default_location`), or ``""``
+          when there are no locations.
 
         Raises :class:`SettingsValidationError` for an unknown key or an
         invalid value.
@@ -738,14 +965,15 @@ class AppState:
             value = validate_last_project(value)
         elif key == "photometry_comp_search_radius_deg":
             value = validate_comp_search_radius(value)
-        elif key == "site_latitude":
-            value = validate_site_latitude(value)
-        elif key == "site_longitude":
-            value = validate_site_longitude(value)
-        elif key == "site_elevation_m":
-            value = validate_site_elevation_m(value)
-        elif key == "site_timezone":
-            value = validate_site_timezone(value)
+        elif key == LOCATIONS_KEY:
+            value = validate_locations(value)
+            self._settings[key] = value
+            names = [entry["name"] for entry in value]
+            if self._settings[DEFAULT_LOCATION_KEY] not in names:
+                self._settings[DEFAULT_LOCATION_KEY] = names[0] if names else ""
+            return value
+        elif key == DEFAULT_LOCATION_KEY:
+            value = validate_default_location(value, self._settings[LOCATIONS_KEY])
         else:
             value = validate_path_setting(value, key)
         self._settings[key] = value
@@ -761,7 +989,7 @@ class AppState:
             "current_view": self._view_id,
             "dark_theme": self._dark_theme,
             "window": dict(self._window),
-            "settings": dict(self._settings),
+            "settings": _copy_settings(self._settings),
         }
 
     def load(self, path: str | Path | None = None) -> AppState:
@@ -770,8 +998,15 @@ class AppState:
         ``path`` overrides (and updates) :attr:`settings_path`. A missing,
         unreadable, corrupt, or wrongly-shaped file NEVER raises: every field
         falls back to its default independently (a file whose
-        ``schema_version`` is not :data:`SETTINGS_SCHEMA_VERSION` is treated
-        as corrupt wholesale).
+        ``schema_version`` is not in :data:`ACCEPTED_SCHEMA_VERSIONS` is
+        treated as corrupt wholesale).
+
+        Schema-version-1 files (the flat single-site ``site_*`` keys) are
+        migrated on load (multi-location ticket 01): when the file carries no
+        ``locations`` but a set ``site_latitude`` / ``site_longitude``, they
+        become the first location (named :data:`MIGRATED_LOCATION_NAME`),
+        which is marked as the ``default_location`` — see
+        :func:`migrate_legacy_site_settings`.
         """
         if path is not None:
             self.settings_path = Path(path)
@@ -786,7 +1021,7 @@ class AppState:
         if not isinstance(data, dict):
             return self
         version = data.get("schema_version", SETTINGS_SCHEMA_VERSION)
-        if version != SETTINGS_SCHEMA_VERSION:
+        if version not in ACCEPTED_SCHEMA_VERSIONS:
             return self  # unknown schema version -> defaults
         view_id = data.get("current_view")
         if view_id in VIEW_IDS:
@@ -812,6 +1047,12 @@ class AppState:
             }
         settings = data.get("settings")
         if isinstance(settings, dict):
+            settings = dict(settings)
+            if not settings.get(LOCATIONS_KEY):
+                # v1 (or hand-edited) file with legacy flat site keys -> migrate
+                migrated = migrate_legacy_site_settings(settings)
+                if migrated is not None:
+                    settings.update(migrated)
             for key in SETTINGS_KEYS:
                 value = settings.get(key)
                 if value is None:
@@ -820,6 +1061,10 @@ class AppState:
                     self.set_setting(key, value)
                 except SettingsValidationError:
                     pass  # invalid value -> keep the default for this key
+            # keep the invariant: a non-empty locations list has a default name
+            names = [entry["name"] for entry in self._settings[LOCATIONS_KEY]]
+            if names and self._settings[DEFAULT_LOCATION_KEY] not in names:
+                self._settings[DEFAULT_LOCATION_KEY] = names[0]
         return self
 
     def save(self, path: str | Path | None = None) -> Path:

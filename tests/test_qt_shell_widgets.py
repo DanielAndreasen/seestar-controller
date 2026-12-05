@@ -541,3 +541,183 @@ def test_apply_dark_theme_drives_color_scheme(qapp):
     assert isinstance(qapp.styleHints().colorScheme(), Qt.ColorScheme)
     apply_dark_theme(False)
     assert isinstance(qapp.styleHints().colorScheme(), Qt.ColorScheme)
+
+
+# --- settings dialog: the Locations section (multi-location ticket 01) ------------------
+#
+# The dialog edits the named locations (list + add/edit/remove + default
+# picker) as working copies committed through update(locations=...,
+# default_location=...) on Save; the pure layer validates them (reusing the
+# site validators). These tests drive the widget through its public helpers.
+
+HOME = {
+    "name": "Home",
+    "latitude": "48.1373",
+    "longitude": "11.5755",
+    "elevation_m": "520",
+    "timezone": "Europe/Berlin",
+}
+TRAVEL = {
+    "name": "Travel",
+    "latitude": "-33.8688",
+    "longitude": "151.209",
+    "elevation_m": "58",
+    "timezone": "Australia/Sydney",
+}
+
+
+def _settings_dialog(qt_app):
+    from seestar_controller.qt.settings_dialog import SettingsDialog
+
+    return SettingsDialog(qt_app.settings_controller)
+
+
+def test_settings_dialog_locations_section_add_default_and_save(qapp, qt_app):
+    dialog = _settings_dialog(qt_app)
+    try:
+        # starts empty: no rows, the default picker is disabled, Save is enabled
+        assert dialog.location_names() == []
+        assert dialog.locations_list_widget().count() == 0
+        assert not dialog.default_location_combo().isEnabled()
+        assert dialog.save_sensitive()
+        # adding the first location makes it the default
+        dialog.add_location(HOME)
+        assert dialog.location_names() == ["Home"]
+        assert dialog.locations_list_widget().count() == 1
+        assert "(default)" in dialog.locations_list_widget().item(0).text()
+        assert dialog.default_location() == "Home"
+        assert dialog.default_location_combo().currentText() == "Home"
+        # a second location does not steal the default
+        dialog.add_location(TRAVEL)
+        assert dialog.location_names() == ["Home", "Travel"]
+        assert dialog.default_location() == "Home"
+        assert "(default)" in dialog.locations_list_widget().item(0).text()
+        assert "(default)" not in dialog.locations_list_widget().item(1).text()
+        # the default picker switches the default at any time (travelling)
+        dialog.set_default_location("Travel")
+        assert dialog.default_location() == "Travel"
+        assert dialog.default_location_combo().currentText() == "Travel"
+        assert "(default)" in dialog.locations_list_widget().item(1).text()
+        # Save persists the locations + default through the pure controller
+        assert dialog.save()
+        assert qt_app.state.get_setting("locations") == [HOME, TRAVEL]
+        assert qt_app.state.get_setting("default_location") == "Travel"
+        # ... and the visibility bridge resolves the DEFAULT location
+        from seestar_controller.visibility import Site
+
+        assert Site.from_settings(qt_app.state.settings) == Site(
+            -33.8688, 151.209, 58.0, "Australia/Sydney"
+        )
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_settings_dialog_locations_edit_and_delete(qapp, qt_app):
+    dialog = _settings_dialog(qt_app)
+    try:
+        dialog.add_location(HOME)
+        dialog.add_location(TRAVEL)
+        dialog.set_default_location("Travel")
+        # editing (rename + coordinates) keeps the default pointing at it
+        dialog.edit_location("Travel", {**TRAVEL, "name": "Road trip", "latitude": "-35.28"})
+        assert dialog.location_names() == ["Home", "Road trip"]
+        assert dialog.default_location() == "Road trip"
+        assert dialog.locations()[1]["latitude"] == "-35.28"
+        # deleting the default falls back to the first remaining location
+        dialog.delete_location("Road trip")
+        assert dialog.location_names() == ["Home"]
+        assert dialog.default_location() == "Home"
+        assert dialog.default_location_combo().count() == 1
+        # deleting the last location unsets the default and disables the picker
+        dialog.delete_location("Home")
+        assert dialog.location_names() == []
+        assert dialog.default_location() == ""
+        assert not dialog.default_location_combo().isEnabled()
+        assert dialog.save()
+        assert qt_app.state.get_setting("locations") == []
+        assert qt_app.state.get_setting("default_location") == ""
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_settings_dialog_locations_invalid_add_raises_and_save_stays_clean(qapp, qt_app):
+    from seestar_controller.ui.state import SettingsValidationError
+
+    dialog = _settings_dialog(qt_app)
+    try:
+        with pytest.raises(SettingsValidationError):
+            dialog.add_location({**HOME, "latitude": "999"})
+        with pytest.raises(SettingsValidationError):
+            dialog.add_location({**HOME, "name": ""})
+        # nothing was added; the dialog is still saveable with the defaults
+        assert dialog.location_names() == []
+        assert dialog.save_sensitive()
+        assert dialog.save()
+        assert qt_app.state.get_setting("locations") == []
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_settings_dialog_listener_refreshes_the_locations_section(qapp, qt_app):
+    dialog = _settings_dialog(qt_app)
+    try:
+        assert dialog.location_names() == []
+        # an external settings change (e.g. another dialog instance) refreshes
+        # the open dialog's list + default picker through the observer
+        qt_app.settings_controller.update(
+            locations=[dict(HOME), dict(TRAVEL)], default_location="Travel"
+        )
+        qapp.processEvents()
+        assert dialog.location_names() == ["Home", "Travel"]
+        assert dialog.default_location() == "Travel"
+        assert dialog.locations_list_widget().count() == 2
+        assert dialog.default_location_combo().currentText() == "Travel"
+    finally:
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_location_editor_dialog_validates_live(qapp):
+    from seestar_controller.qt.settings_dialog import LocationEditorDialog
+
+    editor = LocationEditorDialog(None, existing_names=("Home",))
+    try:
+        assert not editor.ok_button.isEnabled()  # empty name is invalid
+        editor.set_field("name", "Home")  # duplicate name
+        assert not editor.ok_button.isEnabled()
+        assert "already exists" in editor.error_label_for("name").text()
+        editor.set_field("name", "Travel")
+        editor.set_field("latitude", "-33.8688")
+        editor.set_field("longitude", "151.209")
+        editor.set_field("elevation_m", "58")
+        editor.set_field("timezone", "Australia/Sydney")
+        assert editor.is_valid()
+        assert editor.ok_button.isEnabled()
+        assert editor.location_dict() == TRAVEL
+        # an invalid field blocks OK again and shows the field-named error
+        editor.set_field("latitude", "999")
+        assert not editor.ok_button.isEnabled()
+        assert "latitude" in editor.error_label_for("latitude").text()
+        assert editor.error_label_for("latitude").isVisibleTo(editor)
+        editor.set_field("latitude", "-33.8688")
+        editor.set_field("timezone", "Not/AZone")
+        assert not editor.ok_button.isEnabled()
+        assert "timezone" in editor.error_label_for("timezone").text()
+    finally:
+        editor.deleteLater()
+        qapp.processEvents()
+
+    # editing an existing location allows keeping its own name
+    editor = LocationEditorDialog(HOME, existing_names=("Home", "Travel"))
+    try:
+        assert editor.is_valid()  # HOME is valid and its own name is allowed
+        assert editor.location_dict() == HOME
+        editor.set_field("name", "Travel")  # ... but not another location's
+        assert not editor.is_valid()
+        assert "already exists" in editor.error_label_for("name").text()
+    finally:
+        editor.deleteLater()
+        qapp.processEvents()

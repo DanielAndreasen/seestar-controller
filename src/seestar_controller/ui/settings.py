@@ -30,11 +30,17 @@ dialog-level semantics on top of an :class:`~.state.AppState`):
   - ``photometry_comp_search_radius_deg`` — a number of degrees in
     ``(0, 180]`` (the catalog-assist comp-search cone radius, photometry
     ticket 02; reuses :func:`.state.validate_comp_search_radius`);
-  - ``site_latitude`` / ``site_longitude`` / ``site_elevation_m`` /
-    ``site_timezone`` — the observing site (visibility planner ticket 01,
-    dialog-editable since issue 03); unset (``""``) is allowed, otherwise
-    the matching :mod:`.state` site validator applies;
-  - unknown keys are errors too.
+  - ``locations`` — the named locations list (multi-location ticket 01);
+    validated by :func:`.state.validate_locations` (each entry by
+    :func:`.state.validate_location`, which reuses the
+    :mod:`.state` site validators; names unique);
+  - ``default_location`` — the name of the default location; when the
+    candidate mapping also carries ``locations``, the name must be one of
+    them (or ``""`` when the list is empty) —
+    :func:`.state.validate_default_location`;
+  - unknown keys are errors too (the legacy flat ``site_*`` keys of schema
+    version 1 are migration-only: :meth:`.state.AppState.load` turns them
+    into the first location, and they are not valid settings keys anymore).
 
 - :func:`flag_settings` — per-field SOFT flags (warnings) for the dialog:
   currently ``key_path`` set but the file does not exist. Flags are shown in
@@ -59,21 +65,21 @@ from typing import Any
 
 from .state import (
     DEFAULT_COMP_SEARCH_RADIUS_DEG,
+    DEFAULT_LOCATION_KEY,
+    LOCATIONS_KEY,
     SETTINGS_KEYS,
     AppState,
     SettingsValidationError,
     validate_comp_search_radius,
+    validate_default_location,
     validate_last_project,
+    validate_locations,
     validate_scope_ip,
-    validate_site_elevation_m,
-    validate_site_latitude,
-    validate_site_longitude,
-    validate_site_timezone,
 )
 
 #: A settings-change listener: called with a copy of the new settings dict
 #: after every successful :meth:`SettingsController.update`.
-SettingsListener = Callable[[dict[str, str]], None]
+SettingsListener = Callable[[dict[str, Any]], None]
 
 
 class SettingsFieldError(SettingsValidationError):
@@ -129,10 +135,10 @@ def validate_settings(values: Mapping[str, Any]) -> dict[str, str]:
       (reuses :func:`.state.validate_last_project`);
     - ``photometry_comp_search_radius_deg`` — a number of degrees in
       ``(0, 180]`` (photometry ticket 02);
-    - ``site_latitude`` / ``site_longitude`` / ``site_elevation_m`` /
-      ``site_timezone`` — the observing site (visibility planner ticket 01,
-      dialog-editable since issue 03); unset (``""``) is allowed, otherwise
-      the value must pass the matching :mod:`.state` site validator;
+    - ``locations`` — the named locations list (multi-location ticket 01),
+      validated by :func:`.state.validate_locations`;
+    - ``default_location`` — the default location's name; cross-checked
+      against the candidate's ``locations`` when that key is present too;
     - any other key — an "unknown setting" error.
     """
     errors: dict[str, str] = {}
@@ -155,24 +161,26 @@ def validate_settings(values: Mapping[str, Any]) -> dict[str, str]:
                 validate_comp_search_radius(value)
             except SettingsValidationError as exc:
                 errors[key] = str(exc)
-        elif key == "site_latitude":
+        elif key == LOCATIONS_KEY:
             try:
-                validate_site_latitude(value)
+                validate_locations(value)
             except SettingsValidationError as exc:
                 errors[key] = str(exc)
-        elif key == "site_longitude":
+        elif key == DEFAULT_LOCATION_KEY:
             try:
-                validate_site_longitude(value)
-            except SettingsValidationError as exc:
-                errors[key] = str(exc)
-        elif key == "site_elevation_m":
-            try:
-                validate_site_elevation_m(value)
-            except SettingsValidationError as exc:
-                errors[key] = str(exc)
-        elif key == "site_timezone":
-            try:
-                validate_site_timezone(value)
+                if LOCATIONS_KEY in values:
+                    # cross-check against the candidate's locations — unless the
+                    # locations value is itself invalid (reported on its own key)
+                    try:
+                        validate_locations(values[LOCATIONS_KEY])
+                    except SettingsValidationError:
+                        pass  # locations error already recorded
+                    else:
+                        validate_default_location(value, values[LOCATIONS_KEY])
+                elif not isinstance(value, str) or isinstance(value, bool):
+                    raise SettingsValidationError(
+                        f"default_location must be a string, got {value!r}"
+                    )
             except SettingsValidationError as exc:
                 errors[key] = str(exc)
         else:  # key_path / project_root
@@ -258,7 +266,7 @@ class SettingsController:
         return self._state
 
     @property
-    def values(self) -> dict[str, str]:
+    def values(self) -> dict[str, Any]:
         """A copy of the current settings dict."""
         return self._state.settings
 
@@ -295,16 +303,21 @@ class SettingsController:
         project_root: Any = None,
         last_project: Any = None,
         photometry_comp_search_radius_deg: Any = None,
-        site_latitude: Any = None,
-        site_longitude: Any = None,
-        site_elevation_m: Any = None,
-        site_timezone: Any = None,
-    ) -> dict[str, str]:
+        locations: Any = None,
+        default_location: Any = None,
+    ) -> dict[str, Any]:
         """Validate, apply, persist, and notify; returns the new settings dict.
 
         Each keyword overrides the current value (``None`` = keep current,
-        ``""`` = unset a value — for the site keys that means "no observing
-        site yet"). Raises :class:`SettingsFieldError` on any hard
+        ``""`` = unset a value). ``locations`` / ``default_location`` are the
+        named locations list and the default location's name (multi-location
+        ticket 01): pass both together when editing locations — when
+        ``locations`` is overridden and the (current or overridden)
+        ``default_location`` is not among the new names, the candidate's
+        default is reset to the first location (or ``""``), mirroring
+        :meth:`.state.AppState.set_setting`.
+
+        Raises :class:`SettingsFieldError` on any hard
         validation error — in that case nothing is applied, nothing is
         persisted, and no listener is notified.
 
@@ -323,15 +336,29 @@ class SettingsController:
             "project_root": project_root,
             "last_project": last_project,
             "photometry_comp_search_radius_deg": photometry_comp_search_radius_deg,
-            "site_latitude": site_latitude,
-            "site_longitude": site_longitude,
-            "site_elevation_m": site_elevation_m,
-            "site_timezone": site_timezone,
+            LOCATIONS_KEY: locations,
+            DEFAULT_LOCATION_KEY: default_location,
         }
         for key, value in overrides.items():
             if value is not None:
                 candidate[key] = value
+        # keep the locations/default invariant in the candidate when only the
+        # locations change (mirrors AppState.set_setting): a stored default
+        # that is not among the new location names falls back to the first
+        # location (or "" when none). An EXPLICITLY overridden default_location
+        # is validated as given (an unknown name is a hard error).
+        if LOCATIONS_KEY in candidate and default_location is None:
+            try:
+                names = [entry["name"] for entry in validate_locations(candidate[LOCATIONS_KEY])]
+            except SettingsValidationError:
+                names = []  # reported by validate_settings below
+            if candidate.get(DEFAULT_LOCATION_KEY) not in names:
+                candidate[DEFAULT_LOCATION_KEY] = names[0] if names else ""
         validation_candidate = dict(candidate)
+        if LOCATIONS_KEY in validation_candidate:
+            validation_candidate[LOCATIONS_KEY] = [
+                dict(entry) for entry in validation_candidate[LOCATIONS_KEY]
+            ]
         if last_project is None:
             validation_candidate.pop("last_project", None)
         errors = validate_settings(validation_candidate)
@@ -345,5 +372,5 @@ class SettingsController:
         self._state.save()
         new_values = self._state.settings
         for listener in list(self._listeners):
-            listener(dict(new_values))
+            listener(self._state.settings)  # a fresh copy per listener
         return new_values

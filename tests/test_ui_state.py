@@ -17,20 +17,26 @@ import pytest
 
 from seestar_controller import ui
 from seestar_controller.ui.state import (
+    ACCEPTED_SCHEMA_VERSIONS,
     DEFAULT_CONFIG_DIR,
     DEFAULT_DARK_THEME,
     DEFAULT_KEY_PATH,
+    DEFAULT_LOCATION_KEY,
     DEFAULT_SETTINGS,
     DEFAULT_VIEW_ID,
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
+    LOCATION_FIELDS,
+    LOCATIONS_KEY,
     MAX_WINDOW_COORD,
     MAX_WINDOW_SIZE,
+    MIGRATED_LOCATION_NAME,
     MIN_WINDOW_SIZE,
     SETTINGS_FILE_NAME,
     SETTINGS_KEYS,
     SETTINGS_PATH_ENV_VAR,
     SETTINGS_SCHEMA_VERSION,
+    SITE_SETTINGS_KEYS,
     VIEW_IDS,
     VIEWS,
     AppState,
@@ -40,7 +46,13 @@ from seestar_controller.ui.state import (
     View,
     default_settings_path,
     load_state,
+    migrate_legacy_site_settings,
     resolve_settings_path,
+    validate_default_location,
+    validate_location,
+    validate_location_field,
+    validate_location_name,
+    validate_locations,
     validate_site_elevation_m,
     validate_site_latitude,
     validate_site_longitude,
@@ -150,21 +162,17 @@ def test_defaults(state):
     assert state.get_setting("project_root") == ""
     assert state.get_setting("photometry_comp_search_radius_deg") == "0.5"
     assert state.get_setting("last_project") == ""
-    # observing site (visibility planner 01): unset on a fresh state, UTC tz
-    assert state.get_setting("site_latitude") == ""
-    assert state.get_setting("site_longitude") == ""
-    assert state.get_setting("site_elevation_m") == ""
-    assert state.get_setting("site_timezone") == "UTC"
+    # locations (multi-location 01): empty list + unset default on a fresh state
+    assert state.get_setting("locations") == []
+    assert state.get_setting("default_location") == ""
     assert set(state.settings) == set(SETTINGS_KEYS) == {
         "scope_ip",
         "key_path",
         "project_root",
         "photometry_comp_search_radius_deg",
         "last_project",
-        "site_latitude",
-        "site_longitude",
-        "site_elevation_m",
-        "site_timezone",
+        "locations",
+        "default_location",
     }
 
 
@@ -180,7 +188,8 @@ def test_to_dict_shape(state):
     state.set_setting("scope_ip", "192.168.1.50")
     data = state.to_dict()
     assert set(data) == {"schema_version", "current_view", "dark_theme", "window", "settings"}
-    assert data["schema_version"] == SETTINGS_SCHEMA_VERSION == 1
+    assert data["schema_version"] == SETTINGS_SCHEMA_VERSION == 2
+    assert ACCEPTED_SCHEMA_VERSIONS == (1, 2)
     assert data["current_view"] == "lightcurve"
     assert data["dark_theme"] is False
     assert data["window"] == {"width": 1024, "height": 700, "x": 5, "y": 6}
@@ -505,106 +514,212 @@ def test_comp_search_radius_round_trip(settings_file, state):
     assert loaded.get_setting("scope_ip") == "seestar.local"
 
 
-# --- observing site settings (visibility planner ticket 01) -----------------------------
+# --- locations: named locations + default (multi-location ticket 01) ---------------------
+#
+# The settings hold a ``locations`` list (each entry: name, latitude, longitude,
+# elevation_m, timezone — the site validators reused field-named) plus the
+# ``default_location`` name. The legacy flat ``site_*`` keys (schema v1) are
+# migration-only: NOT settings keys anymore, but still accepted by
+# AppState.load (migrated into the first location) and by
+# Site.from_settings on a plain mapping.
+
+HOME = {
+    "name": "Home",
+    "latitude": "48.1373",
+    "longitude": "11.5755",
+    "elevation_m": "520",
+    "timezone": "Europe/Berlin",
+}
+TRAVEL = {
+    "name": "Travel",
+    "latitude": "-33.8688",
+    "longitude": "151.209",
+    "elevation_m": "58",
+    "timezone": "Australia/Sydney",
+}
 
 
-def test_site_settings_defaults(state):
-    assert state.get_setting("site_latitude") == ""
-    assert state.get_setting("site_longitude") == ""
-    assert state.get_setting("site_elevation_m") == ""
-    assert state.get_setting("site_timezone") == "UTC"
-    assert DEFAULT_SETTINGS["site_timezone"] == "UTC"
+def test_locations_defaults(state):
+    assert state.get_setting(LOCATIONS_KEY) == []
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == ""
+    assert DEFAULT_SETTINGS[LOCATIONS_KEY] == []
+    assert DEFAULT_SETTINGS[DEFAULT_LOCATION_KEY] == ""
+    assert LOCATION_FIELDS == ("name", "latitude", "longitude", "elevation_m", "timezone")
+    # the legacy flat site keys are NOT settings keys anymore (migration-only)
+    for key in SITE_SETTINGS_KEYS:
+        assert key not in SETTINGS_KEYS
+        with pytest.raises(SettingsValidationError):
+            state.get_setting(key)
+        with pytest.raises(SettingsValidationError):
+            state.set_setting(key, "48.0")
+
+
+def test_location_name_validator():
+    assert validate_location_name("Home") == "Home"
+    assert validate_location_name("  Dark Sky Park  ") == "Dark Sky Park"
+    for bad in ("", "   ", None, 42, True, ["x"], "x" * 65, "line\nbreak", "tab\there"):
+        with pytest.raises(SettingsValidationError):
+            validate_location_name(bad)
+    assert validate_location_name("x" * 64) == "x" * 64
 
 
 @pytest.mark.parametrize(
-    "key,value,expected",
+    "field,value,expected",
     [
-        ("site_latitude", "48.1373", "48.1373"),
-        ("site_latitude", 48.1373, "48.1373"),
-        ("site_latitude", "-33.8688", "-33.8688"),
-        ("site_latitude", "90", "90"),
-        ("site_latitude", "-90", "-90"),
-        ("site_latitude", " 48.5 ", "48.5"),
-        ("site_latitude", "", ""),
-        ("site_latitude", "   ", ""),
-        ("site_longitude", "11.5755", "11.5755"),
-        ("site_longitude", -74.006, "-74.006"),
-        ("site_longitude", "180", "180"),
-        ("site_longitude", "-180", "-180"),
-        ("site_longitude", "", ""),
-        ("site_elevation_m", "520", "520"),
-        ("site_elevation_m", -430.5, "-430.5"),
-        ("site_elevation_m", 8848.86, "8848.86"),
-        ("site_elevation_m", "", ""),
+        ("latitude", "48.1373", "48.1373"),
+        ("latitude", 48.1373, "48.1373"),
+        ("latitude", "-90", "-90"),
+        ("latitude", "90", "90"),
+        ("latitude", " 48.5 ", "48.5"),
+        ("latitude", "", ""),
+        ("latitude", "   ", ""),
+        ("longitude", "11.5755", "11.5755"),
+        ("longitude", -74.006, "-74.006"),
+        ("longitude", "180", "180"),
+        ("longitude", "-180", "-180"),
+        ("longitude", "", ""),
+        ("elevation_m", "520", "520"),
+        ("elevation_m", -430.5, "-430.5"),
+        ("elevation_m", 8848.86, "8848.86"),
+        ("elevation_m", "", ""),
+        ("timezone", "UTC", "UTC"),
+        ("timezone", "", ""),
+        ("name", "Home", "Home"),
     ],
 )
-def test_site_numeric_settings_valid(state, key, value, expected):
-    assert state.set_setting(key, value) == expected
-    assert state.get_setting(key) == expected
+def test_location_field_valid(field, value, expected):
+    assert validate_location_field(field, value) == expected
 
 
 @pytest.mark.parametrize(
-    "key,bad",
+    "field,bad",
     [
-        ("site_latitude", "90.0001"),
-        ("site_latitude", "-91"),
-        ("site_latitude", "abc"),
-        ("site_latitude", float("nan")),
-        ("site_latitude", float("inf")),
-        ("site_latitude", True),
-        ("site_latitude", None),
-        ("site_latitude", ["48"]),
-        ("site_longitude", "180.5"),
-        ("site_longitude", "-181"),
-        ("site_longitude", "east"),
-        ("site_elevation_m", "9001"),
-        ("site_elevation_m", "-501"),
-        ("site_elevation_m", "high"),
-        ("site_elevation_m", False),
+        ("latitude", "90.0001"),
+        ("latitude", "-91"),
+        ("latitude", "abc"),
+        ("latitude", float("nan")),
+        ("latitude", float("inf")),
+        ("latitude", True),
+        ("latitude", None),
+        ("latitude", ["48"]),
+        ("longitude", "180.5"),
+        ("longitude", "-181"),
+        ("longitude", "east"),
+        ("elevation_m", "9001"),
+        ("elevation_m", "-501"),
+        ("elevation_m", "high"),
+        ("elevation_m", False),
+        ("timezone", "Not/AZone"),
+        ("timezone", 42),
+        ("timezone", None),
+        ("name", ""),
+        ("name", 42),
     ],
 )
-def test_site_numeric_settings_invalid(state, key, bad):
+def test_location_field_invalid(field, bad):
+    with pytest.raises(SettingsValidationError) as excinfo:
+        validate_location_field(field, bad)
+    assert field in str(excinfo.value)  # field-named message, not the legacy key
     with pytest.raises(SettingsValidationError):
-        state.set_setting(key, bad)
-    assert state.get_setting(key) == ""  # unchanged (unset default)
+        validate_location_field("bogus_field", "x")
 
 
-@pytest.mark.parametrize(
-    "good",
-    [
-        "UTC",
-        "",
-        pytest.param(
-            "Europe/Berlin",
-            marks=pytest.mark.skipif(not HAS_TZDATA, reason="no system tzdata"),
-        ),
-        pytest.param(
-            "America/New_York",
-            marks=pytest.mark.skipif(not HAS_TZDATA, reason="no system tzdata"),
-        ),
-        pytest.param(
-            "Asia/Kolkata",
-            marks=pytest.mark.skipif(not HAS_TZDATA, reason="no system tzdata"),
-        ),
-    ],
-)
-def test_site_timezone_valid(state, good):
-    assert state.set_setting("site_timezone", good) == good.strip()
-    assert state.get_setting("site_timezone") == good.strip()
+def test_validate_location_normalizes_and_rejects():
+    entry = validate_location(dict(HOME))
+    assert entry == HOME
+    assert entry is not HOME  # a fresh dict
+    # numbers accepted + normalized to %g strings
+    assert validate_location({**HOME, "latitude": 48.1373000, "elevation_m": 520.0}) == {
+        **HOME,
+        "latitude": "48.1373",
+        "elevation_m": "520",
+    }
+    for bad in (
+        "not a mapping",
+        None,
+        [],
+        {**HOME, "extra": "field"},  # unknown field
+        {k: v for k, v in HOME.items() if k != "name"},  # missing field
+        {**HOME, "latitude": "999"},
+        {**HOME, "timezone": "Not/AZone"},
+        {**HOME, "name": ""},
+    ):
+        with pytest.raises(SettingsValidationError):
+            validate_location(bad)
 
 
-@pytest.mark.parametrize("bad", ["Not/AZone", "Europe", "Mars/Olympus", 42, None, True, ["UTC"]])
-def test_site_timezone_invalid(state, bad):
+def test_validate_locations_unique_names_and_normalization():
+    assert validate_locations([]) == []
+    assert validate_locations(()) == []
+    locations = validate_locations([dict(HOME), dict(TRAVEL)])
+    assert locations == [HOME, TRAVEL]
+    for bad in (
+        "not a list",
+        None,
+        42,
+        {"name": "Home"},  # a mapping is not a list
+        [dict(HOME), dict(HOME)],  # duplicate names
+        [dict(HOME), "junk"],
+        [dict(HOME), {**TRAVEL, "latitude": "999"}],
+    ):
+        with pytest.raises(SettingsValidationError):
+            validate_locations(bad)
+
+
+def test_validate_default_location():
+    assert validate_default_location("Home", [HOME, TRAVEL]) == "Home"
+    assert validate_default_location("", []) == ""
+    assert validate_default_location("  Travel ", [HOME, TRAVEL]) == "Travel"
+    for bad in ("Nope", 42, None, True):
+        with pytest.raises(SettingsValidationError):
+            validate_default_location(bad, [HOME, TRAVEL])
     with pytest.raises(SettingsValidationError):
-        state.set_setting("site_timezone", bad)
-    assert state.get_setting("site_timezone") == "UTC"  # unchanged
+        validate_default_location("Home", [])  # named default but no locations
+
+
+def test_set_locations_sets_default_to_first_and_tracks_it(state):
+    assert state.set_setting(LOCATIONS_KEY, [dict(HOME)]) == [HOME]
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == "Home"  # auto-default
+    assert state.set_setting(LOCATIONS_KEY, [dict(HOME), dict(TRAVEL)]) == [HOME, TRAVEL]
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == "Home"  # kept (still listed)
+    assert state.set_setting(DEFAULT_LOCATION_KEY, "Travel") == "Travel"
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == "Travel"
+    # replacing the list with one that lacks the current default resets it
+    state.set_setting(LOCATIONS_KEY, [dict(TRAVEL)])
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == "Travel"
+    # emptying the list unsets the default
+    state.set_setting(LOCATIONS_KEY, [])
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == ""
+    with pytest.raises(SettingsValidationError):
+        state.set_setting(DEFAULT_LOCATION_KEY, "Home")  # no locations -> only ""
+    with pytest.raises(SettingsValidationError):
+        state.set_setting(LOCATIONS_KEY, [dict(HOME), dict(HOME)])  # duplicate names
+    with pytest.raises(SettingsValidationError):
+        state.set_setting(LOCATIONS_KEY, "junk")
+    # unchanged after the failures
+    assert state.get_setting(LOCATIONS_KEY) == []
+    assert state.get_setting(DEFAULT_LOCATION_KEY) == ""
+
+
+def test_settings_property_copies_the_locations_list(state):
+    state.set_setting(LOCATIONS_KEY, [dict(HOME)])
+    settings = state.settings
+    settings[LOCATIONS_KEY][0]["name"] = "mutated"
+    settings[LOCATIONS_KEY].append({"name": "x"})
+    assert state.get_setting(LOCATIONS_KEY) == [HOME]  # stored list untouched
+    copied = state.get_setting(LOCATIONS_KEY)
+    copied[0]["name"] = "mutated-again"
+    assert state.get_setting(LOCATIONS_KEY) == [HOME]
 
 
 def test_site_validators_are_public_and_consistent():
+    # the legacy flat-site validators stay public and are reused (field-named)
+    # by the location validators
     assert validate_site_latitude("48.1373") == "48.1373"
     assert validate_site_longitude("11.5755") == "11.5755"
     assert validate_site_elevation_m("520") == "520"
     assert validate_site_timezone("UTC") == "UTC"
+    assert validate_site_latitude("48.1", name="latitude") == "48.1"
     if HAS_TZDATA:
         assert validate_site_timezone("Europe/Berlin") == "Europe/Berlin"
     for func, bad in (
@@ -618,52 +733,165 @@ def test_site_validators_are_public_and_consistent():
 
 
 @pytest.mark.skipif(not HAS_TZDATA, reason="no system tzdata")
-def test_site_settings_round_trip(settings_file, state):
-    state.set_setting("site_latitude", "48.1373")
-    state.set_setting("site_longitude", "11.5755")
-    state.set_setting("site_elevation_m", "520")
-    state.set_setting("site_timezone", "Europe/Berlin")
+def test_locations_round_trip(settings_file, state):
+    state.set_setting(LOCATIONS_KEY, [dict(HOME), dict(TRAVEL)])
+    state.set_setting(DEFAULT_LOCATION_KEY, "Travel")
     assert set(state.to_dict()["settings"]) == set(SETTINGS_KEYS)
     state.save()
+    on_disk = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert on_disk["schema_version"] == SETTINGS_SCHEMA_VERSION == 2
+    assert on_disk["settings"][LOCATIONS_KEY] == [HOME, TRAVEL]
+    assert on_disk["settings"][DEFAULT_LOCATION_KEY] == "Travel"
     loaded = AppState(settings_file).load()
-    assert loaded.get_setting("site_latitude") == "48.1373"
-    assert loaded.get_setting("site_longitude") == "11.5755"
-    assert loaded.get_setting("site_elevation_m") == "520"
-    assert loaded.get_setting("site_timezone") == "Europe/Berlin"
-    # an old settings file without the site keys keeps the defaults
+    assert loaded.get_setting(LOCATIONS_KEY) == [HOME, TRAVEL]
+    assert loaded.get_setting(DEFAULT_LOCATION_KEY) == "Travel"
+    # a v2 file without the locations keys keeps the defaults
     settings_file.write_text(
-        json.dumps({"schema_version": 1, "settings": {"scope_ip": "seestar.local"}}),
+        json.dumps({"schema_version": 2, "settings": {"scope_ip": "seestar.local"}}),
         encoding="utf-8",
     )
     loaded = AppState(settings_file).load()
-    assert loaded.get_setting("site_latitude") == ""
-    assert loaded.get_setting("site_longitude") == ""
-    assert loaded.get_setting("site_elevation_m") == ""
-    assert loaded.get_setting("site_timezone") == "UTC"
+    assert loaded.get_setting(LOCATIONS_KEY) == []
+    assert loaded.get_setting(DEFAULT_LOCATION_KEY) == ""
     assert loaded.get_setting("scope_ip") == "seestar.local"
 
 
-def test_site_settings_invalid_values_dropped_on_load(settings_file, state):
+def test_locations_invalid_values_dropped_on_load(settings_file):
     settings_file.parent.mkdir(parents=True, exist_ok=True)
     settings_file.write_text(
         json.dumps(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "settings": {
-                    "site_latitude": "91",  # out of range -> dropped
-                    "site_longitude": "11.5755",
-                    "site_elevation_m": "high",  # not a number -> dropped
-                    "site_timezone": "Not/AZone",  # invalid -> dropped
+                    "locations": [
+                        {**HOME, "latitude": "91"},  # out of range -> whole list dropped
+                    ],
+                    "default_location": "Home",
                 },
             }
         ),
         encoding="utf-8",
     )
     loaded = AppState(settings_file).load()
-    assert loaded.get_setting("site_latitude") == ""  # default kept
-    assert loaded.get_setting("site_longitude") == "11.5755"
-    assert loaded.get_setting("site_elevation_m") == ""
-    assert loaded.get_setting("site_timezone") == "UTC"
+    assert loaded.get_setting(LOCATIONS_KEY) == []  # default kept
+    assert loaded.get_setting(DEFAULT_LOCATION_KEY) == ""
+
+
+def test_load_migrates_legacy_v1_site_keys_into_first_location(settings_file):
+    # schema version 1 with the flat single-site keys (visibility planner 01)
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "current_view": "enhance",
+                "settings": {
+                    "scope_ip": "seestar.local",
+                    "site_latitude": "48.1373",
+                    "site_longitude": "11.5755",
+                    "site_elevation_m": "520",
+                    "site_timezone": "Europe/Berlin",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = AppState(settings_file).load()
+    assert loaded.current_view_id == "enhance"
+    assert loaded.get_setting("scope_ip") == "seestar.local"
+    # the single site became the first location, named and default
+    assert loaded.get_setting(LOCATIONS_KEY) == [
+        {
+            "name": MIGRATED_LOCATION_NAME,
+            "latitude": "48.1373",
+            "longitude": "11.5755",
+            "elevation_m": "520",
+            "timezone": "Europe/Berlin",
+        }
+    ]
+    assert loaded.get_setting(DEFAULT_LOCATION_KEY) == MIGRATED_LOCATION_NAME
+    # the legacy keys themselves are not stored anymore
+    assert not any(key in loaded.settings for key in SITE_SETTINGS_KEYS)
+    # ... and the next save writes schema v2 with locations (no site_* keys)
+    loaded.save()
+    on_disk = json.loads(settings_file.read_text(encoding="utf-8"))
+    assert on_disk["schema_version"] == 2
+    assert on_disk["settings"][LOCATIONS_KEY][0]["name"] == MIGRATED_LOCATION_NAME
+    assert not any(key in on_disk["settings"] for key in SITE_SETTINGS_KEYS)
+
+
+def test_load_migration_skipped_when_site_unset_or_invalid(settings_file):
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    for site in (
+        {},  # nothing set
+        {"site_latitude": "48.1373"},  # longitude missing -> no location
+        {"site_latitude": "48.1373", "site_longitude": "999"},  # invalid -> dropped
+        {"site_latitude": "", "site_longitude": "", "site_timezone": "Mars/Olympus"},
+    ):
+        settings_file.write_text(
+            json.dumps({"schema_version": 1, "settings": {"scope_ip": "1.2.3.4", **site}}),
+            encoding="utf-8",
+        )
+        loaded = AppState(settings_file).load()
+        assert loaded.get_setting(LOCATIONS_KEY) == []
+        assert loaded.get_setting(DEFAULT_LOCATION_KEY) == ""
+        assert loaded.get_setting("scope_ip") == "1.2.3.4"
+
+
+def test_load_migrates_legacy_keys_even_in_a_v2_file(settings_file):
+    # a hand-edited / downgraded v2 file that still carries the flat keys
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    settings_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "settings": {
+                    "site_latitude": "48.1373",
+                    "site_longitude": "11.5755",
+                    "site_elevation_m": "",
+                    "site_timezone": "",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = AppState(settings_file).load()
+    assert loaded.get_setting(LOCATIONS_KEY) == [
+        {
+            "name": MIGRATED_LOCATION_NAME,
+            "latitude": "48.1373",
+            "longitude": "11.5755",
+            "elevation_m": "",
+            "timezone": "",
+        }
+    ]
+    assert loaded.get_setting(DEFAULT_LOCATION_KEY) == MIGRATED_LOCATION_NAME
+
+
+def test_migrate_legacy_site_settings_helper():
+    assert migrate_legacy_site_settings({}) is None
+    assert migrate_legacy_site_settings({"site_latitude": "48.0"}) is None
+    assert migrate_legacy_site_settings({"site_latitude": "48.0", "site_longitude": "abc"}) is None
+    migrated = migrate_legacy_site_settings(
+        {
+            "site_latitude": "48.1373",
+            "site_longitude": "11.5755",
+            "site_elevation_m": "520",
+            "site_timezone": "UTC",
+        }
+    )
+    assert migrated == {
+        LOCATIONS_KEY: [
+            {
+                "name": MIGRATED_LOCATION_NAME,
+                "latitude": "48.1373",
+                "longitude": "11.5755",
+                "elevation_m": "520",
+                "timezone": "UTC",
+            }
+        ],
+        DEFAULT_LOCATION_KEY: MIGRATED_LOCATION_NAME,
+    }
 
 
 def test_unknown_setting_key_raises(state):
@@ -740,7 +968,7 @@ def test_public_api_is_exported_from_package():
     assert callable(ui.view_by_id)
     assert isinstance(ui.AppState, type)
     assert ui.VIEW_IDS == VIEW_IDS
-    assert ui.SETTINGS_SCHEMA_VERSION == 1
+    assert ui.SETTINGS_SCHEMA_VERSION == 2
 
 
 # --- module boundary ------------------------------------------------------------------

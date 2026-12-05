@@ -27,8 +27,10 @@ from seestar_controller.ui.settings import (
 )
 from seestar_controller.ui.state import (
     DEFAULT_COMP_SEARCH_RADIUS_DEG,
+    DEFAULT_LOCATION_KEY,
     DEFAULT_SETTINGS,
     EDITABLE_SETTINGS_KEYS,
+    LOCATIONS_KEY,
     SETTINGS_FILE_NAME,
     SETTINGS_KEYS,
     SITE_SETTINGS_KEYS,
@@ -174,98 +176,132 @@ def test_validate_settings_multiple_errors_at_once(root_dir):
     assert set(errors) == {"scope_ip", "key_path", "project_root"}
 
 
-# --- the observing site settings are dialog-editable (visibility-planner issue 03) -----
+# --- locations + default_location (multi-location ticket 01) -------------------------------
+#
+# The settings dialog edits the named locations in its dedicated Locations
+# section (not as plain rows): EDITABLE_SETTINGS_KEYS covers only the plain
+# text rows; ``locations`` / ``default_location`` go through update(). The
+# legacy flat ``site_*`` keys (schema v1) are migration-only — not valid
+# settings keys, so validate_settings reports them as unknown.
+
+HOME = {
+    "name": "Home",
+    "latitude": "48.1373",
+    "longitude": "11.5755",
+    "elevation_m": "520",
+    "timezone": "Europe/Berlin",
+}
+TRAVEL = {
+    "name": "Travel",
+    "latitude": "-33.8688",
+    "longitude": "151.209",
+    "elevation_m": "58",
+    "timezone": "Australia/Sydney",
+}
 
 
-def test_site_keys_are_editable_settings_keys():
-    # the settings dialog edits the site_* rows (issue 03) — last_project stays
-    # app-managed and is the only SETTINGS_KEYS member not editable
-    assert set(EDITABLE_SETTINGS_KEYS) == set(SETTINGS_KEYS) - {"last_project"}
+def test_editable_settings_keys_are_the_plain_rows_only():
+    # the dialog shows one text row per EDITABLE_SETTINGS_KEYS; last_project is
+    # app-managed, locations/default_location have their own Locations section
+    assert set(EDITABLE_SETTINGS_KEYS) == set(SETTINGS_KEYS) - {
+        "last_project",
+        LOCATIONS_KEY,
+        DEFAULT_LOCATION_KEY,
+    }
+    assert EDITABLE_SETTINGS_KEYS == (
+        "scope_ip",
+        "key_path",
+        "project_root",
+        "photometry_comp_search_radius_deg",
+    )
+    # the legacy flat site keys are migration-only (mirrored constant still matches)
     assert SITE_SETTINGS_KEYS == (
         "site_latitude",
         "site_longitude",
         "site_elevation_m",
         "site_timezone",
     )
-    assert set(SITE_SETTINGS_KEYS) <= set(EDITABLE_SETTINGS_KEYS)
-    # same names as the visibility package's bridge (re-declared constant)
+    assert not set(SITE_SETTINGS_KEYS) & set(SETTINGS_KEYS)
     from seestar_controller.visibility.site import SITE_SETTINGS_KEYS as VIS_SITE_KEYS
 
     assert SITE_SETTINGS_KEYS == VIS_SITE_KEYS
     assert "SITE_SETTINGS_KEYS" in ui.__all__
-    # defaults are valid (unset site allowed) — the dialog starts saveable
+    # defaults are valid — the dialog starts saveable
     assert validate_settings(DEFAULT_SETTINGS) == {}
 
 
-@pytest.mark.parametrize("good", ["", "0", "48.1373", "-90", "90", 48.1373, -90.0, 90.0])
-def test_validate_settings_site_latitude_valid(good):
-    assert validate_settings({"site_latitude": good}) == {}
+@pytest.mark.parametrize("good", [[], [HOME], [HOME, TRAVEL], (HOME,)])
+def test_validate_settings_locations_valid(good):
+    assert validate_settings({LOCATIONS_KEY: good}) == {}
 
 
-@pytest.mark.parametrize("bad", ["90.1", "-90.1", "abc", None, True])
-def test_validate_settings_site_latitude_invalid(bad):
-    errors = validate_settings({"site_latitude": bad})
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not a list",
+        None,
+        42,
+        {"name": "Home"},
+        [HOME, HOME],  # duplicate names
+        [{**HOME, "latitude": "999"}],
+        [{**HOME, "timezone": "Not/AZone"}],
+        [{**HOME, "extra": "field"}],
+        [HOME, "junk"],
+    ],
+)
+def test_validate_settings_locations_invalid(bad):
+    errors = validate_settings({LOCATIONS_KEY: bad})
+    assert set(errors) == {LOCATIONS_KEY}
+    assert errors[LOCATIONS_KEY]  # a human-readable message
+
+
+@pytest.mark.parametrize("good", ["Home", "Travel", ""])
+def test_validate_settings_default_location_valid(good):
+    # with locations present the name must be one of them ("" only when empty)
+    locations = [HOME, TRAVEL]
+    if good:
+        assert validate_settings({LOCATIONS_KEY: locations, DEFAULT_LOCATION_KEY: good}) == {}
+    else:
+        assert validate_settings({LOCATIONS_KEY: [], DEFAULT_LOCATION_KEY: ""}) == {}
+
+
+@pytest.mark.parametrize("bad", ["Nope", 42, None, True])
+def test_validate_settings_default_location_invalid(bad):
+    errors = validate_settings({LOCATIONS_KEY: [HOME, TRAVEL], DEFAULT_LOCATION_KEY: bad})
+    assert set(errors) == {DEFAULT_LOCATION_KEY}
+    assert DEFAULT_LOCATION_KEY in errors[DEFAULT_LOCATION_KEY]
+
+
+def test_validate_settings_default_location_without_locations_key():
+    # absent locations -> not cross-checked, only the string type is validated
+    assert validate_settings({DEFAULT_LOCATION_KEY: "Home"}) == {}
+    assert set(validate_settings({DEFAULT_LOCATION_KEY: 42})) == {DEFAULT_LOCATION_KEY}
+
+
+def test_validate_settings_legacy_site_keys_are_unknown_now():
+    errors = validate_settings({"site_latitude": "48.1373"})
     assert set(errors) == {"site_latitude"}
-    assert "site_latitude" in errors["site_latitude"]
+    assert "unknown setting" in errors["site_latitude"]
 
 
-@pytest.mark.parametrize("good", ["", "0", "11.5755", "-180", "180", -74.0])
-def test_validate_settings_site_longitude_valid(good):
-    assert validate_settings({"site_longitude": good}) == {}
-
-
-@pytest.mark.parametrize("bad", ["180.1", "-180.1", "abc", None, True])
-def test_validate_settings_site_longitude_invalid(bad):
-    errors = validate_settings({"site_longitude": bad})
-    assert set(errors) == {"site_longitude"}
-
-
-@pytest.mark.parametrize("good", ["", "0", "520", "-500", "9000", 8848.0])
-def test_validate_settings_site_elevation_valid(good):
-    assert validate_settings({"site_elevation_m": good}) == {}
-
-
-@pytest.mark.parametrize("bad", ["9000.1", "-500.1", "abc", None, True])
-def test_validate_settings_site_elevation_invalid(bad):
-    errors = validate_settings({"site_elevation_m": bad})
-    assert set(errors) == {"site_elevation_m"}
-
-
-@pytest.mark.parametrize("good", ["", "UTC", "Europe/Berlin", "America/New_York"])
-def test_validate_settings_site_timezone_valid(good):
-    assert validate_settings({"site_timezone": good}) == {}
-
-
-@pytest.mark.parametrize("bad", ["Not/AZone", "Europe/Nowhere", 42, True, None])
-def test_validate_settings_site_timezone_invalid(bad):
-    errors = validate_settings({"site_timezone": bad})
-    assert set(errors) == {"site_timezone"}
-    assert "site_timezone" in errors["site_timezone"]
-
-
-def test_update_site_settings_persists_and_reloads(settings_file, controller, root_dir):
+def test_update_locations_persists_and_reloads(settings_file, controller, root_dir):
     controller.update(project_root=str(root_dir))
     new_values = controller.update(
-        site_latitude="48.1373",
-        site_longitude="11.5755",
-        site_elevation_m="520",
-        site_timezone="Europe/Berlin",
+        locations=[dict(HOME), dict(TRAVEL)], default_location="Travel"
     )
-    assert new_values["site_latitude"] == "48.1373"
-    assert new_values["site_longitude"] == "11.5755"
-    assert new_values["site_elevation_m"] == "520"
-    assert new_values["site_timezone"] == "Europe/Berlin"
+    assert new_values[LOCATIONS_KEY] == [HOME, TRAVEL]
+    assert new_values[DEFAULT_LOCATION_KEY] == "Travel"
     # normalized to %g string form
-    new_values = controller.update(site_latitude="48.1373000", site_elevation_m="520.0")
-    assert new_values["site_latitude"] == "48.1373"
-    assert new_values["site_elevation_m"] == "520"
+    new_values = controller.update(
+        locations=[{**HOME, "latitude": "48.1373000", "elevation_m": "520.0"}]
+    )
+    assert new_values[LOCATIONS_KEY] == [HOME]
+    assert new_values[DEFAULT_LOCATION_KEY] == "Home"  # kept: still listed
     # persisted + reloaded on a fresh AppState
     reloaded = load_state(settings_file)
-    assert reloaded.get_setting("site_latitude") == "48.1373"
-    assert reloaded.get_setting("site_longitude") == "11.5755"
-    assert reloaded.get_setting("site_elevation_m") == "520"
-    assert reloaded.get_setting("site_timezone") == "Europe/Berlin"
-    # ... and the visibility bridge builds a Site from them
+    assert reloaded.get_setting(LOCATIONS_KEY) == [HOME]
+    assert reloaded.get_setting(DEFAULT_LOCATION_KEY) == "Home"
+    # ... and the visibility bridge resolves the DEFAULT location from them
     from seestar_controller.visibility.site import Site
 
     site = Site.from_settings(reloaded.settings)
@@ -273,29 +309,43 @@ def test_update_site_settings_persists_and_reloads(settings_file, controller, ro
     assert site.longitude_deg == 11.5755
     assert site.elevation_m == 520.0
     assert site.timezone == "Europe/Berlin"
-    # unsetting again round-trips
-    new_values = controller.update(site_latitude="", site_longitude="")
-    assert new_values["site_latitude"] == "" and new_values["site_longitude"] == ""
-    assert load_state(settings_file).get_setting("site_latitude") == ""
+    # switching the default (travelling) round-trips too
+    controller.update(locations=[dict(HOME), dict(TRAVEL)], default_location="Travel")
+    reloaded = load_state(settings_file)
+    assert Site.from_settings(reloaded.settings).timezone == "Australia/Sydney"
+    # removing all locations unsets the default
+    new_values = controller.update(locations=[], default_location="")
+    assert new_values[LOCATIONS_KEY] == []
+    assert new_values[DEFAULT_LOCATION_KEY] == ""
+    assert load_state(settings_file).get_setting(LOCATIONS_KEY) == []
 
 
-def test_update_invalid_site_value_raises_field_error_and_persists_nothing(
+def test_update_locations_default_falls_back_to_first(controller, root_dir):
+    controller.update(project_root=str(root_dir))
+    # default not overridden and not among the new names -> first location
+    new_values = controller.update(locations=[dict(HOME), dict(TRAVEL)])
+    assert new_values[DEFAULT_LOCATION_KEY] == "Home"
+    # deleting the default location resets it to the first remaining one
+    new_values = controller.update(locations=[dict(TRAVEL)])
+    assert new_values[DEFAULT_LOCATION_KEY] == "Travel"
+
+
+def test_update_invalid_location_raises_field_error_and_persists_nothing(
     settings_file, controller, root_dir
 ):
-    controller.update(project_root=str(root_dir), site_latitude="48.1373")
+    controller.update(project_root=str(root_dir), locations=[dict(HOME)], default_location="Home")
     before = settings_file.read_bytes()
     with pytest.raises(SettingsFieldError) as excinfo:
-        controller.update(site_latitude="999")
+        controller.update(locations=[{**HOME, "latitude": "999"}])
     err = excinfo.value
-    assert err.field == "site_latitude"
-    assert "site_latitude" in err.message
-    assert set(err.errors) == {"site_latitude"}
+    assert err.field == LOCATIONS_KEY
+    assert set(err.errors) == {LOCATIONS_KEY}
     assert settings_file.read_bytes() == before
-    assert controller.values["site_latitude"] == "48.1373"
+    assert controller.values[LOCATIONS_KEY] == [HOME]
     with pytest.raises(SettingsFieldError) as excinfo:
-        controller.update(site_timezone="Not/AZone")
-    assert excinfo.value.field == "site_timezone"
-    assert controller.values["site_timezone"] == "UTC"
+        controller.update(locations=[dict(HOME), dict(TRAVEL)], default_location="Nope")
+    assert excinfo.value.field == DEFAULT_LOCATION_KEY
+    assert controller.values[DEFAULT_LOCATION_KEY] == "Home"
 
 
 # --- flag_settings: soft flags, never blocking --------------------------------------
@@ -368,10 +418,8 @@ def test_update_valid_persists_and_reloads(settings_file, controller, root_dir, 
         "project_root": str(root_dir),
         "photometry_comp_search_radius_deg": "0.5",
         "last_project": "",
-        "site_latitude": "",
-        "site_longitude": "",
-        "site_elevation_m": "",
-        "site_timezone": "UTC",
+        "locations": [],
+        "default_location": "",
     }
     assert controller.values == new_values
     # persisted atomically to the settings file
@@ -393,10 +441,8 @@ def test_update_partial_keeps_other_fields(controller, root_dir):
         "project_root": str(root_dir),
         "photometry_comp_search_radius_deg": "0.5",
         "last_project": "",
-        "site_latitude": "",
-        "site_longitude": "",
-        "site_elevation_m": "",
-        "site_timezone": "UTC",
+        "locations": [],
+        "default_location": "",
     }
 
 
@@ -534,10 +580,8 @@ def test_defaults_when_no_config_file(settings_file, controller):
         "project_root",
         "photometry_comp_search_radius_deg",
         "last_project",
-        "site_latitude",
-        "site_longitude",
-        "site_elevation_m",
-        "site_timezone",
+        "locations",
+        "default_location",
     }
 
 
