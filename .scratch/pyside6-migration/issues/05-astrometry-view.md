@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** implemented in 6127a20 (local branch wt/pyside6-05-astrometry, not merged)
+**Status:** implemented in 6017418 (merged to master)
 
 - [x] Qt solve panel + annotated overlay rendering
 - [x] Wired into `qt/views.py`
