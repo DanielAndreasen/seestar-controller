@@ -133,6 +133,13 @@ def qt_app(qapp, tmp_path):
     hr_diagram_controller = HrDiagramController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 10: the shared drift controller (the Observe
+    # page's drift plot follows the viewer controller)
+    from seestar_controller.astrometry import DriftController
+
+    drift_controller = DriftController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -155,6 +162,7 @@ def qt_app(qapp, tmp_path):
         mover_controller=mover_controller,
         scan_controller=scan_controller,
         hr_diagram_controller=hr_diagram_controller,
+        drift_controller=drift_controller,
     )
 
 
@@ -183,6 +191,7 @@ def window(qt_app):
         mover_controller=qt_app.mover_controller,
         scan_controller=qt_app.scan_controller,
         hr_diagram_controller=qt_app.hr_diagram_controller,
+        drift_controller=qt_app.drift_controller,
     )
     yield win
     win.toasts.detach()
@@ -208,13 +217,28 @@ def test_window_has_sidebar_row_and_stack_page_per_view(window):
 
 
 def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, window):
+    from seestar_controller.qt.astrometry_view import DriftPlotView
     from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.visibility_view import VisibilityView
 
     page = window.view_page("observe")
     assert isinstance(page, ObserveView)
     assert page.controller is qt_app.observe_controller
     assert page.queue_controller is qt_app.queue_controller
     assert page.queue_editor.controller is qt_app.queue_controller
+    # pyside6-migration ticket 10: the Observe page also carries the ported
+    # night-timeline view (fed by the shared queue controller + the app
+    # state's live settings, with the window's open_settings hook) and the
+    # drift plot (driven by the shared drift controller following the viewer)
+    assert isinstance(page.visibility_view, VisibilityView)
+    assert page.visibility_view.queue_controller is qt_app.queue_controller
+    assert page.visibility_view.on_open_settings == window.open_settings
+    assert isinstance(page.drift_plot, DriftPlotView)
+    assert page.drift_controller is qt_app.drift_controller
+    assert page.drift_plot.controller is qt_app.drift_controller
+    assert window.drift_controller is qt_app.drift_controller
+    assert qt_app.drift_controller.viewer_controller is qt_app.viewer_controller
+    assert page.sections == (page.visibility_view, page.drift_plot)
 
 
 def test_sidebar_selection_switches_stack_and_pure_state(window):

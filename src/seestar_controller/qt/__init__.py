@@ -60,7 +60,25 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` canvases,
   isochrone overlay, zoom/pan, click-to-highlight in both directions) next
   to the stack image with the cross-match markers — driven by the pure
-  :mod:`seestar_controller.hr_diagram` controller). These modules
+  :mod:`seestar_controller.hr_diagram` controller), and
+  :mod:`.visibility_view` + the drift plot of :mod:`.astrometry_view` +
+  :mod:`.report_panel` + :mod:`.session_log_dialog` (pyside6-migration
+  ticket 10: the night-timeline view of the Observe page — the pure
+  :mod:`seestar_controller.visibility` timeline/render layers rendered to
+  PNG on a matplotlib
+  :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` canvas with
+  the suggested queue order + Apply/Export — driven by the shared plan-queue
+  controller and the app state's live settings; the drift plot of the
+  Observe page — :class:`~seestar_controller.qt.astrometry_view.DriftPlotView`,
+  the pure :func:`~seestar_controller.astrometry.plot.render_drift_png` PNG on
+  a matplotlib canvas, driven by the shared pure
+  :class:`~seestar_controller.astrometry.DriftController`; and the session
+  log dialog with its embedded session-report panel —
+  :class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` over the
+  pure :class:`~seestar_controller.observing.capture.SessionCapture` plus
+  :class:`~seestar_controller.qt.report_panel.SessionReportPanel` driving the
+  pure :mod:`seestar_controller.report` generation on a worker thread). These
+  modules
   import ``PySide6`` at module top — they are re-exported here **lazily**
   (PEP 562 ``__getattr__``), so ``import seestar_controller.qt`` never
   imports Qt and the CLI works without the ``gui`` extra.
@@ -89,6 +107,8 @@ _WIDGET_EXPORTS = {
     "run": "app",
     "AnnotatedImageView": "astrometry_view",
     "AstrometryPage": "astrometry_view",
+    "DriftCanvas": "astrometry_view",
+    "DriftPlotView": "astrometry_view",
     "ConnectionPanel": "connection_panel",
     "CrossmatchOverlayView": "gaia_overlay_view",
     "EnhanceEditor": "enhance_view",
@@ -115,14 +135,18 @@ _WIDGET_EXPORTS = {
     "MagPlotCanvas": "results_view",
     "QueueEditor": "queue_editor",
     "ResultsPanel": "results_view",
+    "SessionLogDialog": "session_log_dialog",
     "SessionQualityView": "quality_view",
+    "SessionReportPanel": "report_panel",
     "SettingsDialog": "settings_dialog",
     "StarPickerView": "star_picker",
     "SuggestionsPanel": "suggestions_panel",
     "NotificationToasts": "toast",
     "ToastArea": "toast",
+    "TimelineCanvas": "visibility_view",
     "TrendPlot": "quality_view",
     "VariableScanView": "variable_scan_view",
+    "VisibilityView": "visibility_view",
     "PlaceholderView": "views",
     "build_view": "views",
 }
@@ -143,6 +167,8 @@ __all__ = [
     "AstrometryPage",
     "ConnectionPanel",
     "CrossmatchOverlayView",
+    "DriftCanvas",
+    "DriftPlotView",
     "EnhanceEditor",
     "EnhancePage",
     "EntryListWidget",
@@ -168,15 +194,19 @@ __all__ = [
     "ResultsPanel",
     "SeestarQtApplication",
     "SeestarWindow",
+    "SessionLogDialog",
     "SessionQualityView",
+    "SessionReportPanel",
     "SettingsDialog",
     "SolvePanel",
     "StackImageCanvas",
     "StarPickerView",
     "SuggestionsPanel",
+    "TimelineCanvas",
     "ToastArea",
     "TrendPlot",
     "VariableScanView",
+    "VisibilityView",
     "apply_dark_theme",
     "build_view",
     "main",

@@ -151,6 +151,21 @@ is :func:`invoke_on_main`, so worker-thread store reads + notifications land
 on the Qt main thread). The window passes it down via
 :func:`seestar_controller.qt.views.build_view`.
 
+Visibility timeline + observing panels (pyside6-migration ticket 10): the
+**Observe** page additionally carries the ported night-timeline view
+(:class:`~seestar_controller.qt.visibility_view.VisibilityView` — reads the
+observing site from the app state's live settings, with the window's
+``open_settings`` as the unset-site placeholder's Open Settings hook) and the
+ported drift plot (:class:`~seestar_controller.qt.astrometry_view.DriftPlotView`,
+driven by the shared
+:class:`~seestar_controller.astrometry.DriftController` following the shared
+viewer controller, its ``invoke_on_main`` is :func:`invoke_on_main`). The
+window passes ``drift_controller`` / ``app_state`` / ``on_open_settings`` down
+via :func:`seestar_controller.qt.views.build_view`; the Observe page's
+**Session log** button opens the ported
+:class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` (the
+capture's event log + the embedded session-report panel).
+
 The other pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
@@ -185,7 +200,7 @@ from PySide6.QtWidgets import (
 )
 
 from seestar_controller.analysis import LightcurveController, PeriodController
-from seestar_controller.astrometry import SolveController
+from seestar_controller.astrometry import DriftController, SolveController
 from seestar_controller.enhance import EditorController, ViewerController
 from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia import CrossmatchController
@@ -360,6 +375,14 @@ class SeestarQtApplication(QApplication):
         self.hr_diagram_controller = HrDiagramController(
             viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
         )
+        # Observe page sections (pyside6-migration ticket 10): the shared
+        # pure-layer drift controller driving the page's drift plot — it
+        # follows the shared viewer controller (the open project becomes the
+        # drift plot's project), marshalling worker-thread store calls +
+        # notifications onto the Qt main thread via invoke_on_main.
+        self.drift_controller = DriftController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
         self.settings_controller.add_listener(self._on_settings_changed)
 
     def _on_settings_changed(self, values: dict[str, str]) -> None:
@@ -401,6 +424,7 @@ class SeestarWindow(QMainWindow):
         period_controller: PeriodController | None = None,
         quality_controller: QualityController | None = None,
         hr_diagram_controller: HrDiagramController | None = None,
+        drift_controller: DriftController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -474,6 +498,11 @@ class SeestarWindow(QMainWindow):
             if hr_diagram_controller is not None
             else app.hr_diagram_controller
         )
+        self._drift_controller = (
+            drift_controller
+            if drift_controller is not None
+            else app.drift_controller
+        )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
 
@@ -545,6 +574,9 @@ class SeestarWindow(QMainWindow):
                 period_controller=self._period_controller,
                 quality_controller=self._quality_controller,
                 hr_diagram_controller=self._hr_diagram_controller,
+                drift_controller=self._drift_controller,
+                app_state=self._state,
+                on_open_settings=self.open_settings,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -732,6 +764,12 @@ class SeestarWindow(QMainWindow):
         """The shared H-R diagram controller (drives the H-R diagram page,
         pyside6-migration ticket 09)."""
         return self._hr_diagram_controller
+
+    @property
+    def drift_controller(self) -> DriftController:
+        """The shared drift controller (drives the Observe page's drift plot,
+        pyside6-migration ticket 10)."""
+        return self._drift_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

@@ -58,7 +58,15 @@ diagram pages of the selected cross-matched stack (pure-rendered PNGs on
 matplotlib canvases, isochrone overlay, zoom/pan, click-to-highlight) next to
 the stack image with the cross-match markers, driven by the shared pure
 :class:`~seestar_controller.hr_diagram.HrDiagramController` passed in via
-:func:`build_view`). The other
+:func:`build_view`). The **Observe** page also carries the ported
+night-timeline view and drift plot now (pyside6-migration ticket 10 —
+:class:`~seestar_controller.qt.visibility_view.VisibilityView` below the
+two-pane observe widget, reading the site from the app state's live settings
+with an ``on_open_settings`` hook for the unset-site placeholder, and
+:class:`~seestar_controller.qt.astrometry_view.DriftPlotView` driven by the
+shared pure
+:class:`~seestar_controller.astrometry.controller.DriftController`, both
+passed in via :func:`build_view`). The other
 pages are placeholder pages until their follow-up migration tickets port
 them (projects).
 
@@ -81,7 +89,7 @@ from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from seestar_controller.analysis.fold import PeriodController
 from seestar_controller.analysis.lightcurve import LightcurveController
-from seestar_controller.astrometry.controller import SolveController
+from seestar_controller.astrometry.controller import DriftController, SolveController
 from seestar_controller.enhance.editor_controller import EditorController
 from seestar_controller.enhance.viewer_controller import ViewerController
 from seestar_controller.frame_quality import QualityController
@@ -102,12 +110,13 @@ from seestar_controller.ui.state import (
 )
 from seestar_controller.variable_scan import ScanController
 
-from .astrometry_view import AstrometryPage
+from .astrometry_view import AstrometryPage, DriftPlotView
 from .enhance_view import EnhancePage
 from .hr_diagram_view import HrDiagramView
 from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
+from .visibility_view import VisibilityView
 
 #: Minimum content height of a page (pixels) — pages scroll instead of
 #: demanding their full natural height.
@@ -171,16 +180,83 @@ class PlaceholderView(QWidget):
 
 
 class QtObservePage(ObserveView):
-    """The Observe page: the ported Observe view plus its pure-layer view id,
-    so the window can treat every page uniformly."""
+    """The Observe page: the ported two-pane Observe view plus its pure-layer
+    view id, so the window can treat every page uniformly — and, pyside6-
+    migration ticket 10, the ported night-timeline view
+    (:class:`~seestar_controller.qt.visibility_view.VisibilityView`) and drift
+    plot (:class:`~seestar_controller.qt.astrometry_view.DriftPlotView`)
+    below it.
 
-    def __init__(self, observe_controller: ObserveController, **kwargs: Any) -> None:
-        super().__init__(observe_controller, **kwargs)
+    - ``drift_controller`` — the app's shared pure
+      :class:`~seestar_controller.astrometry.controller.DriftController`
+      (following the shared viewer controller); a fresh one is created when
+      omitted, so the page also constructs standalone;
+    - ``app_state`` — the app's shared
+      :class:`~seestar_controller.ui.state.AppState`; the timeline view reads
+      the observing site from its live ``settings`` (a default ``AppState()``
+      is created when omitted — it only resolves the settings path, no file
+      I/O);
+    - ``on_open_settings`` — an optional zero-arg callback forwarded to the
+      timeline view's unset-site **Open Settings** button (the app window
+      passes its ``open_settings`` method, so the button opens the settings
+      dialog where the ``site_*`` rows live).
+    """
+
+    def __init__(
+        self,
+        observe_controller: ObserveController,
+        *,
+        queue_controller: PlanQueueController | None = None,
+        project: Any = None,
+        drift_controller: DriftController | None = None,
+        app_state: AppState | None = None,
+        on_open_settings: Any = None,
+        invoke_on_main: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        self._drift_controller = (
+            drift_controller if drift_controller is not None else DriftController()
+        )
+        state = app_state if app_state is not None else AppState()
+        self._visibility_view = VisibilityView(
+            queue_controller
+            if queue_controller is not None
+            else observe_controller.queue_controller,
+            settings=lambda: state.settings,
+            on_open_settings=on_open_settings,
+            invoke_on_main=invoke_on_main,
+        )
+        self._drift_plot = DriftPlotView(
+            self._drift_controller, invoke_on_main=invoke_on_main
+        )
+        super().__init__(
+            observe_controller,
+            queue_controller=queue_controller,
+            project=project,
+            sections=(self._visibility_view, self._drift_plot),
+            invoke_on_main=invoke_on_main,
+            **kwargs,
+        )
         self._view_id = "observe"
 
     @property
     def view_id(self) -> str:
         return self._view_id
+
+    @property
+    def visibility_view(self) -> VisibilityView:
+        """The night-timeline section (pyside6-migration ticket 10)."""
+        return self._visibility_view
+
+    @property
+    def drift_controller(self) -> DriftController:
+        """The shared drift controller driving this page's drift plot."""
+        return self._drift_controller
+
+    @property
+    def drift_plot(self) -> DriftPlotView:
+        """The drift-plot section (pyside6-migration ticket 10)."""
+        return self._drift_plot
 
 
 class QtEnhancePage(EnhancePage):
@@ -248,6 +324,8 @@ def build_view(
     period_controller: PeriodController | None = None,
     quality_controller: QualityController | None = None,
     hr_diagram_controller: HrDiagramController | None = None,
+    drift_controller: DriftController | None = None,
+    on_open_settings: Any = None,
     show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
@@ -287,7 +365,13 @@ def build_view(
     controller is created when omitted); ``hr_diagram_controller`` is
     forwarded to the H-R diagram page (pyside6-migration ticket 09 — a fresh
     controller is created when omitted, so the page also constructs
-    standalone); ``invoke_on_main`` is bound to the
+    standalone); ``drift_controller`` / ``app_state`` / ``on_open_settings``
+    are forwarded to the Observe page's ticket-10 sections (the night-timeline
+    view reads the observing site from ``app_state``'s live settings and
+    forwards ``on_open_settings`` to its unset-site Open Settings button; the
+    drift plot is driven by ``drift_controller`` — a fresh one is created when
+    omitted, so the page also constructs standalone); ``invoke_on_main`` is
+    bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
@@ -322,7 +406,12 @@ def build_view(
                 invoke_on_main=invoke_on_main,
             )
         return QtObservePage(
-            observe_controller, project=project, **kwargs
+            observe_controller,
+            project=project,
+            drift_controller=drift_controller,
+            app_state=app_state,
+            on_open_settings=on_open_settings,
+            **kwargs,
         )
     if view_id == "enhance":
         kwargs = {}

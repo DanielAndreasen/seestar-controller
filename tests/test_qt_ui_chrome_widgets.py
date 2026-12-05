@@ -194,6 +194,13 @@ def qt_app(qapp, tmp_path):
     hr_diagram_controller = HrDiagramController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 10: the shared drift controller (the Observe
+    # page's drift plot follows the viewer controller)
+    from seestar_controller.astrometry import DriftController
+
+    drift_controller = DriftController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return NS(
         qt_app=qapp,
         state=state,
@@ -216,6 +223,7 @@ def qt_app(qapp, tmp_path):
         mover_controller=mover_controller,
         scan_controller=scan_controller,
         hr_diagram_controller=hr_diagram_controller,
+        drift_controller=drift_controller,
     )
 
 
@@ -244,6 +252,7 @@ def window(qt_app):
         mover_controller=qt_app.mover_controller,
         scan_controller=qt_app.scan_controller,
         hr_diagram_controller=qt_app.hr_diagram_controller,
+        drift_controller=qt_app.drift_controller,
     )
     yield win
     win.toasts.detach()

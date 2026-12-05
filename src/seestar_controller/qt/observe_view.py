@@ -38,7 +38,18 @@ only place allowed to): it is never imported by the pure layer
   (name + RA/Dec), executor state, sub-frames stacked, elapsed, queue
   position, session;
 - the two panes sit in a :class:`QSplitter` (the Qt counterpart of the GTK
-  ``Gtk.Paned`` — keeps both panes visible on a wide window).
+  ``Gtk.Paned`` — keeps both panes visible on a wide window). When built as
+  the app's Observe **page** (pyside6-migration ticket 10,
+  :func:`seestar_controller.qt.views.build_view` passes ``sections``), the
+  ported night-timeline view
+  (:class:`~seestar_controller.qt.visibility_view.VisibilityView`) and drift
+  plot (:class:`~seestar_controller.qt.astrometry_view.DriftPlotView`) follow
+  below the splitter in a vertical :class:`QScrollArea` (the Qt counterpart
+  of the GTK page's scrolled content box);
+- the **Session log** button opens the ported
+  :class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` (the
+  capture's event log + the embedded session-report panel, ticket 10)
+  instead of the ticket-01 MVP plain-text dialog.
 
 The widget re-renders on every
 :class:`~seestar_controller.observing.observe_controller.ObserveViewState`
@@ -63,8 +74,8 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QVBoxLayout,
@@ -85,11 +96,17 @@ from seestar_controller.store.sessions import Session, get_open_session
 from seestar_controller.ui.connection import ConnectionStatus
 
 from .queue_editor import QueueEditor
+from .session_log_dialog import SessionLogDialog
 
 logger = logging.getLogger(__name__)
 
 #: Left-pane width at construction (pixels; the user can drag the splitter).
 LEFT_PANE_POSITION = 560
+
+#: Minimum content height of the ticket-10 sections scroll area (pixels) —
+#: the same convention as the GTK page's scrolled content box
+#: (:data:`seestar_controller.qt.views.PAGE_MIN_CONTENT_HEIGHT`).
+SECTIONS_MIN_CONTENT_HEIGHT = 200
 
 #: Status text shown while a stop is in flight: the executor is stopping and
 #: the capture is downloading the final Stacked frame.
@@ -154,29 +171,6 @@ class _StaleSessionDialog(QDialog):
         layout.addWidget(buttons)
 
 
-class _SessionLogDialog(QDialog):
-    """The MVP session-log dialog: the capture's event log as plain text."""
-
-    def __init__(self, capture: Any, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Session log")
-        self.resize(640, 400)
-        layout = QVBoxLayout(self)
-        text = QPlainTextEdit()
-        text.setReadOnly(True)
-        lines = []
-        log = getattr(capture, "log", None)
-        if log is not None:
-            for event in log.events():
-                lines.append(f"[{event.ts:.0f}] {event.source}/{event.kind}: {event.detail}")
-        text.setPlainText("\n".join(lines) if lines else "(no events yet)")
-        layout.addWidget(text)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(self.reject)
-        buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
-
-
 class ObserveView(QWidget):
     """The Observe view: queue editor + night controls on the left, live
     preview + queue progress on the right, driven by a pure
@@ -188,6 +182,9 @@ class ObserveView(QWidget):
     - ``project`` — the store project the Start button passes to
       ``start_night`` (defaults to the controller's project, set via
       :meth:`~.observe_controller.ObserveController.set_project`);
+    - ``sections`` — optional extra widgets shown below the two-pane splitter
+      in a vertical scroll area (the app's Observe page passes the ported
+      night-timeline view + drift plot there, pyside6-migration ticket 10);
     - ``invoke_on_main`` — marshals dialog-presenting callbacks onto the Qt
       main thread (the app binds it to a zero-timer call).
     """
@@ -198,6 +195,7 @@ class ObserveView(QWidget):
         *,
         queue_controller: PlanQueueController | None = None,
         project: Any = None,
+        sections: tuple[QWidget, ...] = (),
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -211,7 +209,7 @@ class ObserveView(QWidget):
         self._project = project
         self._invoke_on_main = invoke_on_main or _direct_invoke
         self._last_frame_key: tuple[Any, ...] | None = None
-        self._log_dialog: _SessionLogDialog | None = None
+        self._log_dialog: SessionLogDialog | None = None
         self._stale_dialog: _StaleSessionDialog | None = None
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -224,7 +222,25 @@ class ObserveView(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(splitter)
+        layout.addWidget(splitter, stretch=1)
+        # pyside6-migration ticket 10: the ported page sections (night
+        # timeline + drift plot) below the splitter, in a vertical scroll
+        # area so the two panes keep their space on a short window
+        self._sections: tuple[QWidget, ...] = sections
+        if sections:
+            sections_page = QWidget()
+            sections_layout = QVBoxLayout(sections_page)
+            sections_layout.setContentsMargins(0, 0, 0, 0)
+            sections_layout.setSpacing(12)
+            for section in sections:
+                sections_layout.addWidget(section)
+            sections_layout.addStretch(1)
+            scrolled = QScrollArea()
+            scrolled.setWidgetResizable(True)
+            scrolled.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            scrolled.setMinimumHeight(SECTIONS_MIN_CONTENT_HEIGHT)
+            scrolled.setWidget(sections_page)
+            layout.addWidget(scrolled)
 
         self._controller.add_listener(self._on_state)
         self._on_state(self._controller.snapshot)
@@ -388,9 +404,16 @@ class ObserveView(QWidget):
         return self._log_button
 
     @property
-    def log_dialog(self) -> _SessionLogDialog | None:
+    def log_dialog(self) -> SessionLogDialog | None:
         """The currently open session log dialog (None when closed/never opened)."""
         return self._log_dialog
+
+    @property
+    def sections(self) -> tuple[QWidget, ...]:
+        """The extra page sections below the two-pane splitter (the ported
+        night-timeline view + drift plot on the app's Observe page,
+        pyside6-migration ticket 10; empty for the bare widget)."""
+        return self._sections
 
     @property
     def stale_dialog(self) -> _StaleSessionDialog | None:
@@ -601,13 +624,18 @@ class ObserveView(QWidget):
         self._set_status("scope parked", error=False)
 
     def _on_log_clicked(self) -> None:
-        """Session log: open the per-session log dialog for the current/last
-        night's capture (inline status when no session was captured yet)."""
+        """Session log: open the per-session log dialog (the ported
+        :class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` —
+        the capture's event log + the embedded session-report panel,
+        pyside6-migration ticket 10) for the current/last night's capture
+        (inline status when no session was captured yet)."""
         capture = getattr(self._controller, "capture", None)
         if capture is None:
             self._set_status("no session yet — start a night first", error=False)
             return
-        self._log_dialog = _SessionLogDialog(capture, parent=self.window())
+        self._log_dialog = SessionLogDialog(
+            capture, invoke_on_main=self._invoke_on_main, parent=self.window()
+        )
         self._log_dialog.finished.connect(lambda _r: setattr(self, "_log_dialog", None))
         self._log_dialog.show()
 

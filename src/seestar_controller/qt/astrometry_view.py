@@ -44,6 +44,28 @@ Qt counterparts of the astrometry widgets:
 The page is wired as ``build_view("astrometry")`` — a Qt-shell navigation
 entry (:data:`seestar_controller.qt.views.QT_VIEWS`) beyond the pure-layer
 view list, which is unchanged.
+
+Also in this module (pyside6-migration ticket 10 — the drift plot deferred
+from ticket 05):
+
+- :class:`DriftCanvas` — the drift plot canvas: the pure-rendered PNG
+  (:func:`~seestar_controller.astrometry.plot.render_drift_png`, matplotlib
+  Agg -> PNG bytes) blitted CONTAIN-fitted and centered on a
+  :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` (the same
+  pattern as the ticket-10 :class:`~seestar_controller.qt.visibility_view.TimelineCanvas`;
+  no mouse events — the GTK original's plot has none);
+- :class:`DriftPlotView` — the drift plot of the Observe page: a session
+  :class:`QComboBox`, **Refresh** and **Export PNG** buttons (a
+  :class:`QFileDialog` save dialog; the programmatic :meth:`DriftPlotView.export_png`
+  drives the same write), the RA/Dec-offset-vs-time plot over a placeholder
+  page (:class:`QStackedWidget`), and a status label — observing a
+  :class:`~seestar_controller.astrometry.controller.DriftController` (the
+  app's shared one, following the shared viewer controller). Refresh /
+  session selection run on a daemon worker thread with the busy flag
+  committed when the work starts; listener notifications from a worker
+  thread are marshalled onto the Qt main thread through the injected
+  ``invoke_on_main`` with the ``try/except RuntimeError`` destroyed-widget
+  guard in :meth:`DriftPlotView._marshal`.
 """
 
 from __future__ import annotations
@@ -56,9 +78,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -67,7 +93,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from seestar_controller.astrometry.controller import SolveController, SolveSnapshot
+from seestar_controller.astrometry.controller import (
+    DriftController,
+    DriftSnapshot,
+    SolveController,
+    SolveSnapshot,
+)
+from seestar_controller.astrometry.drift import DriftError
+from seestar_controller.astrometry.plot import (
+    DEFAULT_HEIGHT_PX as DRIFT_HEIGHT_PX,
+)
+from seestar_controller.astrometry.plot import (
+    DEFAULT_WIDTH_PX as DRIFT_WIDTH_PX,
+)
 from seestar_controller.astrometry.wcs import header_pixel_scale_arcsec
 from seestar_controller.enhance.viewer_controller import ViewerController
 
@@ -483,7 +521,400 @@ class AstrometryPage(QWidget):
         return self._annotated_view
 
 
+#: Dark plot background (matching the ticket-04/06/09/10 plot panels).
+_PANEL_BG = "#2b2b2b"
+
+#: Minimum drift-canvas size (pixels) before the first real allocation.
+_DRIFT_INITIAL_WIDTH = 480
+_DRIFT_INITIAL_HEIGHT = 240
+
+_STATUS_STYLES = {
+    "error": "color: #c01c28;",
+    "dim": "color: #9a9996;",
+}
+
+
+class DriftCanvas(FigureCanvasQTAgg):
+    """The drift plot canvas: the pure-rendered PNG (matplotlib Agg ->
+    :func:`~seestar_controller.astrometry.plot.render_drift_png`) blitted
+    CONTAIN-fitted and centered on a
+    :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` — the Qt
+    counterpart of the GTK ``DrawingArea`` draw func. No mouse events (the
+    GTK original's plot has none)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        self.figure = Figure(
+            figsize=(DRIFT_WIDTH_PX / 100.0, DRIFT_HEIGHT_PX / 100.0), dpi=100
+        )
+        super().__init__(self.figure)
+        self.setParent(parent)
+        self.setMinimumSize(_DRIFT_INITIAL_WIDTH, _DRIFT_INITIAL_HEIGHT)
+        self.figure.patch.set_facecolor(_PANEL_BG)
+        self._pixmap: QPixmap | None = None
+
+    def set_png(self, png: bytes) -> None:
+        """Show the pure-rendered drift PNG (scaled to the allocation on the
+        next paint)."""
+        pixmap = QPixmap()
+        pixmap.loadFromData(png, "PNG")
+        self._pixmap = pixmap if not pixmap.isNull() else None
+        self.update()
+
+    def clear(self) -> None:
+        """Remove the plot image (the placeholder text is painted)."""
+        self._pixmap = None
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:
+        """Blit the drift PNG CONTAIN-fitted and centered (aspect preserved)."""
+        painter = QPainter(self)
+        try:
+            painter.fillRect(self.rect(), QColor(_PANEL_BG))
+            pixmap = self._pixmap
+            width, height = self.width(), self.height()
+            if pixmap is not None and width > 0 and height > 0:
+                sw, sh = pixmap.width(), pixmap.height()
+                if sw > 0 and sh > 0:
+                    scale = min(width / sw, height / sh)
+                    off_x = (width - sw * scale) / 2.0
+                    off_y = (height - sh * scale) / 2.0
+                    painter.setRenderHint(
+                        QPainter.RenderHint.SmoothPixmapTransform, True
+                    )
+                    painter.drawPixmap(
+                        QRectF(off_x, off_y, sw * scale, sh * scale),
+                        pixmap,
+                        QRectF(0.0, 0.0, float(sw), float(sh)),
+                    )
+                    return
+            painter.setPen(QColor("#9a9996"))
+            painter.drawText(
+                self.rect(), Qt.AlignmentFlag.AlignCenter, "no drift plot rendered"
+            )
+        finally:
+            painter.end()
+
+
+class DriftPlotView(QWidget):
+    """The drift plot of the Observe page: session dropdown + Refresh +
+    Export PNG buttons on top, the RA/Dec-offset-vs-time plot below, and a
+    status label — observing a
+    :class:`~seestar_controller.astrometry.controller.DriftController`.
+
+    - ``drift_controller`` — the pure-layer drift controller (the app's
+      shared one, following the shared viewer controller); a fresh one is
+      created when omitted, so the widget also works standalone;
+    - ``invoke_on_main`` — marshals worker-thread completions onto the Qt
+      main thread (default: :func:`seestar_controller.qt.viewer.invoke_on_main`
+      — a zero-timer WITH the ``QApplication`` as context object).
+    """
+
+    def __init__(
+        self,
+        drift_controller: DriftController | None = None,
+        *,
+        invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        if drift_controller is None:
+            drift_controller = DriftController(invoke_on_main=invoke_on_main)
+        self._controller = drift_controller
+        self._invoke_on_main = invoke_on_main or _qt_invoke_on_main
+        self._main_thread_id = threading.get_ident()
+        self._busy = False
+        self._syncing = False  # guard against programmatic dropdown sync
+        self._png_bytes: bytes = b""
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        # header row: heading + session dropdown + Refresh + Export PNG
+        header = QHBoxLayout()
+        heading = QLabel("Drift")
+        heading.setStyleSheet("font-weight: bold; font-size: 15px;")
+        header.addWidget(heading)
+        self._session_dropdown = QComboBox()
+        self._session_dropdown.setToolTip(
+            "The session whose solved frames are plotted"
+        )
+        self._session_dropdown.setMinimumWidth(200)
+        self._session_dropdown.currentIndexChanged.connect(self._on_session_selected)
+        header.addWidget(self._session_dropdown)
+        header.addStretch(1)
+        self._refresh_button = QPushButton("Refresh")
+        self._refresh_button.setToolTip(
+            "Recompute the drift series of the selected session"
+        )
+        self._refresh_button.clicked.connect(
+            lambda _c=False: self._run_async(self._controller.refresh)
+        )
+        header.addWidget(self._refresh_button)
+        self._export_button = QPushButton("Export PNG")
+        self._export_button.setToolTip("Save the drift plot as a PNG file")
+        self._export_button.clicked.connect(self._on_export_clicked)
+        header.addWidget(self._export_button)
+        layout.addLayout(header)
+
+        # plot | placeholder
+        self._canvas = DriftCanvas()
+        self._placeholder_label = QLabel(
+            "No drift to plot — select a session and press Refresh"
+        )
+        self._placeholder_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._placeholder_label.setStyleSheet("color: #9a9996;")
+        self._placeholder_label.setWordWrap(True)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._placeholder_label)  # index 0
+        self._stack.addWidget(self._canvas)  # index 1
+        self._stack.setCurrentIndex(0)
+        self._stack.setFrameShape(QStackedWidget.Shape.StyledPanel)
+        layout.addWidget(self._stack, stretch=1)
+
+        # status label (summary / clean error)
+        self._status_label = QLabel("")
+        self._status_label.setWordWrap(True)
+        self._status_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        layout.addWidget(self._status_label)
+
+        self._controller.add_listener(self._on_snapshot)
+        # NB: connected through a lambda — a directly connected bound method
+        # of the dying object is severed before `destroyed` is emitted
+        self.destroyed.connect(lambda *_a: self._on_destroyed())
+        self._render(self._controller.snapshot)
+
+    # -- public helpers (also used by the widget tests) ------------------------------
+
+    @property
+    def controller(self) -> DriftController:
+        """The pure-layer drift controller backing this view."""
+        return self._controller
+
+    @property
+    def drift_controller(self) -> DriftController:
+        """Alias of :attr:`controller`."""
+        return self._controller
+
+    @property
+    def plot(self) -> DriftCanvas:
+        """The drift-plot canvas."""
+        return self._canvas
+
+    @property
+    def canvas(self) -> DriftCanvas:
+        """Alias of :attr:`plot`."""
+        return self._canvas
+
+    @property
+    def stack(self) -> QStackedWidget:
+        """The plot/placeholder stack."""
+        return self._stack
+
+    @property
+    def placeholder_label(self) -> QLabel:
+        """The empty-state placeholder label."""
+        return self._placeholder_label
+
+    @property
+    def status_label(self) -> QLabel:
+        """The status label (summary / clean error)."""
+        return self._status_label
+
+    @property
+    def refresh_button(self) -> QPushButton:
+        """The Refresh button."""
+        return self._refresh_button
+
+    @property
+    def export_button(self) -> QPushButton:
+        """The Export PNG button."""
+        return self._export_button
+
+    @property
+    def session_dropdown(self) -> QComboBox:
+        """The session dropdown."""
+        return self._session_dropdown
+
+    @property
+    def session_ids(self) -> tuple[str, ...]:
+        """The session ids in the dropdown, in row order."""
+        return tuple(
+            self._session_dropdown.itemText(index)
+            for index in range(self._session_dropdown.count())
+        )
+
+    @property
+    def png_bytes(self) -> bytes:
+        """The current rendered PNG bytes (empty before the first render)."""
+        return self._png_bytes
+
+    @property
+    def series(self) -> Any:
+        """The current drift series (None when the last refresh failed)."""
+        return self._controller.snapshot.series
+
+    @property
+    def busy(self) -> bool:
+        """True while a worker-thread operation is running (committed when
+        the work starts, in :meth:`_run_async`)."""
+        return self._busy
+
+    def export_png(self, path: str | Path) -> Path:
+        """Write the current drift-plot PNG to ``path``; returns the
+        :class:`~pathlib.Path`. Raises :class:`~.drift.DriftError` when
+        nothing has been rendered yet."""
+        if not self._png_bytes:
+            raise DriftError(
+                "nothing to export — the drift plot has not been rendered yet"
+            )
+        out = Path(path)
+        out.write_bytes(self._png_bytes)
+        return out
+
+    # -- handlers -------------------------------------------------------------------------
+
+    def _on_session_selected(self, index: int) -> None:
+        """Session dropdown: select the session in the controller and refresh
+        on a worker thread (guarded against programmatic sync)."""
+        if self._syncing:
+            return
+        session_id = self._session_dropdown.itemText(index)
+        if not session_id:
+            return
+
+        def work() -> None:
+            self._controller.set_session(session_id)
+            self._controller.refresh()
+
+        self._run_async(work)
+
+    def _on_export_clicked(self) -> None:
+        """Export PNG button: a :class:`QFileDialog` save dialog; the chosen
+        path is written via :meth:`export_png`."""
+        session_id = self._controller.snapshot.session_id or "session"
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Export drift plot PNG", f"drift-{session_id}.png", "PNG images (*.png)"
+        )
+        if not path:
+            return
+        try:
+            out = self.export_png(path)
+        except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
+            self._set_status(f"{type(exc).__name__}: {exc}", error=True)
+            return
+        self._set_status(f"exported {out}", error=False)
+
+    # -- worker thread ---------------------------------------------------------------------
+
+    def _run_async(self, fn: Any) -> None:
+        """Run ``fn`` on a daemon worker thread; the busy flag + the disabled
+        Refresh button are committed HERE, when the work actually starts.
+        The done callback comes back through :meth:`_marshal` (the
+        destroyed-widget guard)."""
+        if self._busy:
+            return
+        self._busy = True
+        self._refresh_button.setEnabled(False)
+
+        def work() -> None:
+            try:
+                fn()
+            finally:
+                self._marshal(self._on_work_done)
+
+        threading.Thread(target=work, name="seestar-qt-drift", daemon=True).start()
+
+    def _on_work_done(self) -> None:
+        self._busy = False
+        self._refresh_button.setEnabled(True)
+
+    # -- controller listener ---------------------------------------------------------------
+
+    def _marshal(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` on the main thread — directly when already there,
+        marshalled through the injected ``invoke_on_main`` (a zero-timer
+        WITH the ``QApplication`` as context object) when the listener was
+        called from a worker thread. The callback is wrapped in a
+        ``try/except RuntimeError`` guard at EVERY call site, so a queued
+        callback that outlives the widget (destroyed meanwhile) cannot crash
+        the main loop (the ticket-05..10 review lesson)."""
+        def run() -> None:
+            try:
+                fn()
+            except RuntimeError:
+                logger.debug("drift plot callback on a destroyed widget")
+
+        if threading.get_ident() == self._main_thread_id:
+            run()
+        else:
+            self._invoke_on_main(run)
+
+    def _on_snapshot(self, snapshot: DriftSnapshot) -> None:
+        """Controller listener: render on the Qt main thread (notifications
+        may come from a worker thread, so marshal through the injected
+        ``invoke_on_main``; on the main thread render directly)."""
+        self._marshal(lambda: self._render(snapshot))
+
+    def _on_destroyed(self, *_args: Any) -> None:
+        """Teardown: stop observing the controller (the GTK original removed
+        its listener on destroy)."""
+        self._controller.remove_listener(self._on_snapshot)
+
+    def _render(self, snapshot: DriftSnapshot) -> None:
+        """Render a frozen snapshot: the session dropdown (without
+        re-triggering it), the plot (when a series is available) or the
+        placeholder, and the status."""
+        self._syncing = True
+        try:
+            self._session_dropdown.blockSignals(True)
+            self._session_dropdown.clear()
+            ids = [s.id for s in snapshot.sessions]
+            self._session_dropdown.addItems(ids)
+            if snapshot.session_id in ids:
+                self._session_dropdown.setCurrentIndex(ids.index(snapshot.session_id))
+            elif ids:
+                self._session_dropdown.setCurrentIndex(len(ids) - 1)
+        finally:
+            self._session_dropdown.blockSignals(False)
+            self._syncing = False
+        if snapshot.series is not None:
+            try:
+                png = self._controller.render_png()
+                self._png_bytes = png
+                self._canvas.set_png(png)
+                self._stack.setCurrentWidget(self._canvas)
+                self._set_status(snapshot.status or "", error=False)
+            except Exception as exc:  # noqa: BLE001 - shown inline, never crash the view
+                self._show_placeholder(
+                    "Drift plot unavailable",
+                    f"{type(exc).__name__}: {exc}",
+                    error=True,
+                )
+        else:
+            self._show_placeholder(
+                "No drift to plot — select a session and press Refresh",
+                snapshot.error or snapshot.status or "",
+                error=snapshot.error is not None,
+            )
+
+    def _show_placeholder(self, placeholder_text: str, status_text: str, *, error: bool) -> None:
+        """Reset the render state and show the placeholder page + status."""
+        self._png_bytes = b""
+        self._canvas.clear()
+        self._stack.setCurrentWidget(self._placeholder_label)
+        self._placeholder_label.setText(placeholder_text)
+        self._set_status(status_text, error=error)
+
+    def _set_status(self, text: str, *, error: bool) -> None:
+        self._status_label.setText(text)
+        self._status_label.setStyleSheet(_STATUS_STYLES["error" if error else "dim"])
+        self._status_label.setProperty("error", error)
+
+
 __all__ = [
     "AnnotatedImageView",
     "AstrometryPage",
+    "DriftCanvas",
+    "DriftPlotView",
 ]

@@ -953,6 +953,13 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
     hr_diagram_controller = HrDiagramController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 10: the shared drift controller (the Observe
+    # page's drift plot follows the viewer controller)
+    from seestar_controller.astrometry import DriftController
+
+    drift_controller = DriftController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -975,6 +982,7 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         mover_controller=mover_controller,
         scan_controller=scan_controller,
         hr_diagram_controller=hr_diagram_controller,
+        drift_controller=drift_controller,
     )
     window = SeestarWindow(app)  # ty: ignore[invalid-argument-type]
     # (app is a namespace mirroring SeestarQtApplication — one QApplication
