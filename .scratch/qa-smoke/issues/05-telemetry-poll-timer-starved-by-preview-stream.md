@@ -6,4 +6,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §5; also noted in scope-telemetry ticket comments.
 
-**Status:** needs-triage
+**Status:** fixed in af284c4 (merged to master)
