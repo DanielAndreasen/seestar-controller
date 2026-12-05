@@ -601,7 +601,9 @@ class ObserveView(QWidget):
         self._heater_power_updating = False
         self._heater_power_dragging = False
         #: telemetry poll timer — runs while connected (and not offline
-        #: gated); each tick re-polls on a worker thread
+        #: gated); each tick re-polls on a worker thread. Started via
+        #: :meth:`_set_telemetry_timer` (qa-smoke issue 05: never restarted
+        #: while active, and only ever touched from the GUI thread)
         self._telemetry_timer = QTimer(self)
         self._telemetry_timer.setInterval(TELEMETRY_POLL_INTERVAL_MS)
         self._telemetry_timer.timeout.connect(self._on_telemetry_poll_tick)
@@ -1546,7 +1548,7 @@ class ObserveView(QWidget):
         self._heater_power_slider.setEnabled(connected and not gated)
         if not connected:
             self._telemetry_fetched = False
-            self._telemetry_timer.stop()
+            self._set_telemetry_timer(False)
             self._unregister_telemetry_listener()
             if self._telemetry is not None:
                 self._telemetry = None
@@ -1555,13 +1557,13 @@ class ObserveView(QWidget):
                 self._heater_power = None
                 self._render_heater_power()
         elif not gated:
-            self._telemetry_timer.start()
+            self._set_telemetry_timer(True)
             self._register_telemetry_listener()
             if not self._telemetry_fetched and not self._telemetry_pending:
                 self._telemetry_fetched = True
                 self._fetch_telemetry()
         else:
-            self._telemetry_timer.stop()
+            self._set_telemetry_timer(False)
 
         # weather (weather-logging ticket 01): while a session is open in
         # the current project the poll timer runs (5 min) and the first
@@ -1641,7 +1643,7 @@ class ObserveView(QWidget):
         queue listener and the plan-runner listener (stop the runner
         best-effort) — a destroyed widget must not receive further
         controller/device notifications or fire timers."""
-        self._telemetry_timer.stop()
+        self._set_telemetry_timer(False)
         self._weather_timer.stop()
         self._plan_timer.stop()
         self._unregister_telemetry_listener()
@@ -1897,6 +1899,36 @@ class ObserveView(QWidget):
             self._lp_status.setText(text)
 
     # -- scope status telemetry (scope-telemetry ticket 01) ---------------------------
+
+    def _set_telemetry_timer(self, running: bool) -> None:
+        """Start/stop the telemetry poll timer (qa-smoke issue 05).
+
+        Two rules, both load-bearing:
+
+        - ``QTimer.start()`` on an ACTIVE timer RESTARTS the countdown, and
+          preview frames re-emit the view state at up to
+          ``DEFAULT_PREVIEW_MAX_FPS`` (10 Hz) — an unconditional ``start()``
+          on every ``_on_state`` therefore starved the 5 s re-poll for as
+          long as the preview streamed. So: start only when the timer is not
+          already active; the stop on disconnect / offline / destroy is
+          idempotent.
+        - A QTimer must only ever be started/stopped from the GUI thread
+          (otherwise Qt warns "Timers cannot be started from another
+          thread"), and ``_on_state`` can run off the GUI thread (the
+          controller emits view-state snapshots from whatever thread the
+          event came in on when no marshalling ``invoke_on_main`` is
+          injected) — so an off-thread call marshals the timer op onto the
+          main thread through :meth:`_marshal` (direct when already there).
+        """
+
+        def apply() -> None:
+            if running:
+                if not self._telemetry_timer.isActive():
+                    self._telemetry_timer.start()
+            else:
+                self._telemetry_timer.stop()
+
+        self._marshal(apply)
 
     def _register_telemetry_listener(self) -> None:
         """Register the push-event telemetry listener on the connected

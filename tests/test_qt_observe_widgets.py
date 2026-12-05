@@ -1550,3 +1550,159 @@ def test_observe_view_refreshes_on_connect_disconnect_via_mock_scope(
         observe_controller.detach()
         view.deleteLater()
         pump(qapp)
+
+
+# --- qa-smoke issue 05: the 5 s telemetry re-poll timer must not be starved by the
+# preview stream, nor touched off the GUI thread --------------------------------------
+#
+# Regression tests for .scratch/qa-smoke/issues/05-telemetry-poll-timer-starved-by-
+# preview-stream.md: QTimer.start() on an ACTIVE timer RESTARTS the countdown, and
+# preview frames re-emit the view state at up to DEFAULT_PREVIEW_MAX_FPS (10 Hz),
+# so an unconditional start() on every _on_state meant 0 telemetry ticks for as
+# long as the preview streamed (measured: 10 Hz emits 12 s -> 0 ticks). The view
+# now starts the timer only when it is not already active, and only ever from the
+# GUI thread (an off-thread _on_state marshals the timer op through _marshal).
+
+
+def test_observe_view_telemetry_timer_not_starved_by_fast_state_emissions(
+    qapp, telemetry_stub, telemetry_device
+):
+    """qa-smoke issue 05: with a fast state-emitting fake (emitting faster than
+    the 10 Hz preview cap) driving _on_state, the poll timer must still fire
+    (ticks > 0 over the interval) and start() must not be called on the active
+    timer (spy: exactly one start across all emissions, on the GUI thread)."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(telemetry_stub, invoke_on_main=invoke_on_main)
+    try:
+        pump(qapp)
+        assert view._telemetry_timer.isActive()  # connected -> started once
+        # shrink the poll interval so the test is fast — the cadence logic is
+        # what is under test, not the 5 s constant — and force the timer
+        # inactive so the next emission has to start it (once)
+        view._telemetry_timer.setInterval(150)
+        view._telemetry_timer.stop()
+        assert not view._telemetry_timer.isActive()
+        ticks: list[int] = []
+        view._telemetry_timer.timeout.connect(lambda: ticks.append(1))
+        start_threads: list[int] = []
+        real_start = view._telemetry_timer.start
+
+        def spy_start(*args, **kwargs):
+            start_threads.append(threading.get_ident())
+            return real_start(*args, **kwargs)
+
+        view._telemetry_timer.start = spy_start  # instance-level spy (PySide6)
+        # emit view states at ~50 Hz (faster than the 10 Hz preview cap) for
+        # ~1.2 s, pumping the event loop so timer events get delivered
+        # (offscreen there is no real main loop running in tests)
+        deadline = time.monotonic() + 1.2
+        frames = 0
+        while time.monotonic() < deadline:
+            telemetry_stub.set_snapshot(frames_stacked=frames)
+            frames += 1
+            pump(qapp, rounds=2)
+            time.sleep(0.02)
+        assert frames >= 20  # the fake really emitted fast
+        # the timer kept firing despite the emissions (with the old
+        # unconditional start() every 20 ms emission restarted the 150 ms
+        # countdown -> 0 ticks)
+        assert len(ticks) >= 3
+        # start() was called exactly once — never on the already-active timer —
+        # and on the GUI thread
+        assert start_threads == [threading.get_ident()]
+        # the ticks really re-polled the device (initial read + tick polls)
+        assert telemetry_device.telemetry_reads >= 2
+    finally:
+        view.deleteLater()
+        pump(qapp)
+
+
+def test_observe_view_telemetry_timer_stopped_on_destroy(qapp, telemetry_stub, telemetry_device):
+    """qa-smoke issue 05 (teardown half): destroying the view stops the poll
+    timer (isActive() == False) — via the destroyed-signal handler directly,
+    and through the real DeferredDelete path (stop spy on the timer)."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(telemetry_stub, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    assert view._telemetry_timer.isActive()
+    stop_threads: list[int] = []
+    real_stop = view._telemetry_timer.stop
+
+    def spy_stop(*args, **kwargs):
+        stop_threads.append(threading.get_ident())
+        return real_stop(*args, **kwargs)
+
+    view._telemetry_timer.stop = spy_stop
+    # the destroyed-signal handler stops the timer (on the GUI thread)
+    view._on_destroyed()
+    assert not view._telemetry_timer.isActive()
+    assert stop_threads == [threading.get_ident()]
+    # the real destroy path runs the same handler (idempotent stop)
+    view.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)  # -> destroyed
+    pump(qapp)
+    assert len(stop_threads) == 2  # _on_destroyed ran again from the destroyed signal
+
+
+def test_observe_view_telemetry_timer_ops_marshalled_to_gui_thread(
+    qapp, telemetry_stub, telemetry_device
+):
+    """qa-smoke issue 05 (thread half): an off-GUI-thread _on_state must not
+    start/stop the QTimer on that thread (Qt: "Timers cannot be started from
+    another thread") — the timer op is queued through invoke_on_main and lands
+    on the main thread."""
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    view = ObserveView(telemetry_stub, invoke_on_main=invoke_on_main)
+    pump(qapp)
+    assert view._telemetry_timer.isActive()
+    start_threads: list[int] = []
+    stop_threads: list[int] = []
+    real_start = view._telemetry_timer.start
+    real_stop = view._telemetry_timer.stop
+
+    def spy_start(*args, **kwargs):
+        start_threads.append(threading.get_ident())
+        return real_start(*args, **kwargs)
+
+    def spy_stop(*args, **kwargs):
+        stop_threads.append(threading.get_ident())
+        return real_stop(*args, **kwargs)
+
+    view._telemetry_timer.start = spy_start
+    view._telemetry_timer.stop = spy_stop
+
+    def emit_from_worker(**changes) -> None:
+        worker = threading.Thread(target=lambda: telemetry_stub.set_snapshot(**changes))
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "worker thread stuck"
+
+    # off-thread DISCONNECTED emission -> the STOP is marshalled, not run on
+    # the worker: the timer stays active until the queued op lands
+    emit_from_worker(connected=False)
+    assert stop_threads == []
+    assert view._telemetry_timer.isActive()
+    pump(qapp)
+    assert stop_threads == [threading.main_thread().ident]
+    assert not view._telemetry_timer.isActive()
+
+    # off-thread CONNECTED emission -> the START likewise lands on the main
+    # thread only (the connection facade is swapped in on the main thread so
+    # _device() resolves, like a real connection event would)
+    telemetry_stub.connection = SimpleNamespace(
+        status=ConnectionStatus.CONNECTED, device=telemetry_device
+    )
+    emit_from_worker(connected=True)
+    assert start_threads == []
+    assert not view._telemetry_timer.isActive()
+    pump(qapp)
+    assert start_threads == [threading.main_thread().ident]
+    assert view._telemetry_timer.isActive()
+    view.deleteLater()
+    pump(qapp)
