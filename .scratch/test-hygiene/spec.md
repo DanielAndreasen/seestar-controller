@@ -1,6 +1,6 @@
 # Spec: test-hygiene
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in 63bec21 (merged to master)
 
 ## Problem Statement
 

@@ -7,7 +7,7 @@
 
 **Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** implemented in 63bec21 (merged to master)
 
 - [ ] 0 skipped in the default suite (both no-extra and --extra gui modes)
 - [ ] 0 warnings (or only explicitly-documented expected ones)
