@@ -63,6 +63,14 @@ What it does:
   frames stacked, elapsed, error, session, queue entries, latest preview
   frame, flags) emitted to the view listeners on any change — executor
   transition, preview frame available, queue change;
+- connection changes (qa-smoke issue 04) — the controller registers itself
+  as a listener on the connection controller
+  (:meth:`ConnectionController.add_listener`), so every connect /
+  disconnect / reconnecting / error transition re-emits the observe view
+  state (carrying the new ``connected`` flag) — the Observe page re-renders
+  its scope-gated controls immediately instead of waiting for an unrelated
+  event. :meth:`ObserveController.detach` removes the listener again on
+  teardown;
 - executor DONE / ABORTED → the preview stream is stopped (and a notification
   pushed: info on DONE, error on ABORTED);
 - session capture (ticket 04) — :meth:`start_night` also starts a
@@ -135,7 +143,11 @@ from seestar_controller.store.sessions import (
     close_session,
     get_open_session,
 )
-from seestar_controller.ui.connection import ConnectionController, ConnectionStatus
+from seestar_controller.ui.connection import (
+    ConnectionController,
+    ConnectionSnapshot,
+    ConnectionStatus,
+)
 from seestar_controller.ui.notifications import (
     Notification,
     NotificationBus,
@@ -240,7 +252,11 @@ class ObserveViewState:
       ``preview_frame`` is None;
     - ``stopping`` — a graceful stop is in flight (ticket 09: ``stop()`` was
       commanded but the executor has not reached a terminal state yet, so the
-      final frames may still be downloading into the session capture).
+      final frames may still be downloading into the session capture);
+    - ``connected`` — whether the scope is currently connected
+      (qa-smoke issue 04: the snapshot is re-emitted on every connection
+      state change, so the view's scope-gated controls follow the
+      connection right away).
     """
 
     executor_state: ExecutorState
@@ -256,6 +272,7 @@ class ObserveViewState:
     night_active: bool
     first_sub_frame: Any | None = None
     stopping: bool = False
+    connected: bool = False
 
 
 @dataclass(frozen=True)
@@ -517,6 +534,12 @@ class ObserveController:
     registered via :meth:`add_frame_listener`, always via
     ``invoke_on_main`` — the Projects view uses this to refresh its
     stored-data browser live during a night.
+
+    The controller also listens to the **connection controller** (qa-smoke
+    issue 04): every connection state change re-emits the view state with the
+    new ``connected`` flag, so the Observe page enables/disables its
+    scope-gated controls on Connect/Disconnect right away. Use
+    :meth:`detach` on teardown to unregister (connection + queue listeners).
     """
 
     def __init__(
@@ -562,6 +585,10 @@ class ObserveController:
         self._preview_listeners: list[PreviewFrameListener] = []
         self._frame_listeners: list[FrameStoredListener] = []
         self._queue_controller.add_listener(self._on_queue_event)
+        # qa-smoke issue 04: follow the connection, so connect/disconnect
+        # re-emits the observe view state (the Observe page's scope-gated
+        # controls refresh immediately, not on the next unrelated event)
+        self._connection.add_listener(self._on_connection_event)
 
     # -- accessors ---------------------------------------------------------------
 
@@ -671,6 +698,7 @@ class ObserveController:
             night_active=executor_snapshot.state in _ACTIVE_EXECUTOR_STATES,
             first_sub_frame=first_sub,
             stopping=stopping,
+            connected=self._connection.status == ConnectionStatus.CONNECTED,
         )
 
     def set_project(self, project: Any) -> None:
@@ -749,6 +777,16 @@ class ObserveController:
         """Unregister a frame-stored listener (no-op when not registered)."""
         if listener in self._frame_listeners:
             self._frame_listeners.remove(listener)
+
+    def detach(self) -> None:
+        """Teardown: unregister the connection and queue listeners this
+        controller registered in its constructor (idempotent) — after
+        :meth:`detach` no connection or queue event re-emits the view state
+        any more (qa-smoke issue 04: the listener is removed on teardown,
+        like :meth:`~seestar_controller.ui.notifications.NotificationController.detach`
+        does for its connection listener)."""
+        self._connection.remove_listener(self._on_connection_event)
+        self._queue_controller.remove_listener(self._on_queue_event)
 
     # -- notifications -------------------------------------------------------------
 
@@ -1139,6 +1177,16 @@ class ObserveController:
 
     def _on_queue_event(self, event: QueueEvent) -> None:
         """Queue-changed event (any thread): re-emit the view state."""
+        self._invoke_on_main(self._emit)
+
+    def _on_connection_event(self, snapshot: ConnectionSnapshot) -> None:
+        """Connection-controller listener (qa-smoke issue 04; the connection's
+        own notifications already run via its ``invoke_on_main``): any
+        connection state change (connect / disconnect / reconnecting /
+        error) re-emits the observe view state — marshalled through this
+        controller's ``invoke_on_main`` like every other callback — so the
+        Observe page re-renders its scope-gated controls (and the new
+        ``connected`` flag) right away."""
         self._invoke_on_main(self._emit)
 
     def _on_executor_snapshot(self, snapshot: ExecutorSnapshot) -> None:

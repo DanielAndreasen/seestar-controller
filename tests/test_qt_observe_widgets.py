@@ -406,6 +406,7 @@ class StubObserveController:
             preview_frame=None,
             preview_running=False,
             night_active=False,
+            connected=status == ConnectionStatus.CONNECTED,
         )
         self.listeners: list = []
         self.calls: list = []
@@ -428,9 +429,11 @@ class StubObserveController:
             listener(self._snapshot)
 
     def set_connection(self, status, device=None):
-        """Mutate the connection (test hook) and re-notify the listeners."""
+        """Mutate the connection (test hook) and re-notify the listeners —
+        the re-emitted snapshot carries the new ``connected`` flag, like the
+        real controller does on a connection event (qa-smoke issue 04)."""
         self.connection = SimpleNamespace(status=status, device=device)
-        self.set_snapshot()
+        self.set_snapshot(connected=status == ConnectionStatus.CONNECTED)
 
     def add_listener(self, listener):
         self.listeners.append(listener)
@@ -1433,3 +1436,117 @@ def test_observe_view_telemetry_marshal_destroyed_widget_and_listener_teardown(
     view._marshal(lambda: view._render_telemetry())
     view._marshal(lambda: view._render_heater_power())
     pump(qapp)
+
+
+# --- qa-smoke issue 04: the Observe page refreshes on Connect/Disconnect ----------------
+#
+# Regression test with the REAL pure controllers (ConnectionController +
+# ObserveController) wired to the REAL Device facade against the mock Scope,
+# and the ObserveView wired like the app wires it (zero-timer
+# invoke_on_main with the QApplication context). A toolbar Connect must
+# enable the scope-gated controls WITHOUT any unrelated event (previously
+# the controller never listened to the connection, so the page kept its
+# pre-connect state); Disconnect must gate them again.
+
+
+def _mock_scope_device_factory(mock_scope, keypair):
+    """A device_factory using the real Device facade against the mock Scope
+    (same shape as tests/test_ui_connection.py's helper)."""
+    from seestar_controller.link.device import Device
+    from seestar_controller.link.resilience import ReconnectPolicy
+
+    private_pem, _public_pem = keypair
+
+    def factory(ip, key_path):
+        return Device.connect(
+            ip,
+            mock_scope.command_port,
+            pem=private_pem,
+            heartbeat_interval=0.1,
+            heartbeat_timeout=0.5,
+            request_timeout=2.0,
+            reconnect=ReconnectPolicy(base_delay=0.05, cap=0.2),
+        )
+
+    return factory
+
+
+def test_observe_view_refreshes_on_connect_disconnect_via_mock_scope(
+    qapp, mock_scope, keypair, tmp_path, controller
+):
+    """qa-smoke issue 04, widget level: connect to the mock scope -> the
+    Observe controls enable immediately (heater/LP switches, Start, Run
+    plan, telemetry timer + status read-backs); disconnect -> gated again
+    (switches disabled, timer stopped, status rows cleared). No unrelated
+    event (queue add / project open / manual render) is fired in between."""
+    from seestar_controller.observing.observe_controller import ObserveController
+    from seestar_controller.qt.observe_view import ObserveView
+    from seestar_controller.qt.viewer import invoke_on_main
+    from seestar_controller.ui.connection import ConnectionController
+    from seestar_controller.ui.notifications import NotificationBus
+    from seestar_controller.ui.settings import SettingsController
+    from seestar_controller.ui.state import AppState
+
+    state = AppState(tmp_path / "settings.json")
+    state.set_setting("scope_ip", "127.0.0.1")
+    settings = SettingsController(state)
+    connection = ConnectionController(
+        settings,
+        device_factory=_mock_scope_device_factory(mock_scope, keypair),
+        invoke_on_main=invoke_on_main,
+    )
+    bus = NotificationBus()
+    # one runnable job so the Run-plan button has something to run
+    controller.add_entry(QueueEntry(coord=COORD_A))
+    observe_controller = ObserveController(
+        connection, controller, bus, invoke_on_main=invoke_on_main
+    )
+    view = ObserveView(observe_controller, project=object(), invoke_on_main=invoke_on_main)
+    try:
+        # pre-connect: every scope-gated control is disabled, the telemetry
+        # timer is stopped and the status rows are unknown
+        assert not view.heater_switch.isEnabled()
+        assert not view.lp_filter_switch.isEnabled()
+        assert not view.heater_power_slider.isEnabled()
+        assert not view.start_button.isEnabled()
+        assert not view.park_button.isEnabled()
+        assert not view.run_plan_button.isEnabled()
+        assert not view._telemetry_timer.isActive()
+        assert set(view.scope_status_rows().values()) == {"—"}
+        assert view.heater_status_label.text() == "—"
+
+        # toolbar Connect to the mock scope — no unrelated event afterwards
+        worker = connection.connect()
+        assert worker is not None
+        assert connection.wait(10)
+        assert wait_until(qapp, lambda: connection.status == ConnectionStatus.CONNECTED)
+        # the connection event re-emitted the observe state -> the view
+        # re-rendered: scope-gated controls enabled right away
+        assert wait_until(qapp, lambda: view.heater_switch.isEnabled())
+        assert view.lp_filter_switch.isEnabled()  # scope idle -> not busy-gated
+        assert view.heater_power_slider.isEnabled()
+        assert view.start_button.isEnabled()
+        assert view.park_button.isEnabled()
+        assert view.run_plan_button.isEnabled()
+        assert view._telemetry_timer.isActive()
+        # the read-backs refreshed on connect (async worker RPCs, marshalled
+        # onto the main thread): telemetry rows + heater status
+        assert wait_until(qapp, lambda: view.scope_status_rows()["soc_temp"] != "—")
+        assert wait_until(qapp, lambda: view.heater_status_label.text() == "off")
+
+        # Disconnect — gated again, still without any unrelated event
+        connection.disconnect()
+        assert wait_until(qapp, lambda: not view.heater_switch.isEnabled())
+        assert not view.lp_filter_switch.isEnabled()
+        assert not view.heater_power_slider.isEnabled()
+        assert not view.start_button.isEnabled()
+        assert not view.park_button.isEnabled()
+        assert not view.run_plan_button.isEnabled()
+        assert not view._telemetry_timer.isActive()
+        assert set(view.scope_status_rows().values()) == {"—"}
+        assert view.heater_status_label.text() == "—"
+    finally:
+        connection.disconnect()
+        observe_controller.detach()
+        view.deleteLater()
+        pump(qapp)

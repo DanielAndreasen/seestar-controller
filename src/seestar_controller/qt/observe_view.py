@@ -1473,7 +1473,11 @@ class ObserveView(QWidget):
         # buttons — while a stop is in flight (state.stopping) the night
         # controls are gated, so the user cannot stack commands onto the
         # stopping run; they re-enable when the terminal snapshot arrives.
-        connected = self._controller.connection.status == ConnectionStatus.CONNECTED
+        # qa-smoke issue 04: the controller re-emits the state on every
+        # connection change, and the snapshot carries the new ``connected``
+        # flag — so the scope-gated controls follow Connect/Disconnect right
+        # away (no unrelated event needed).
+        connected = state.connected
         has_project = self._project is not None or self._controller.project is not None
         busy = state.stopping
         # offline mode gates every scope action (offline-analysis ticket 01)

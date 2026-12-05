@@ -791,6 +791,79 @@ def test_queue_change_emits_view_state(harness):
     assert len(states) == n
 
 
+# --- connection listener (qa-smoke issue 04: Observe page must refresh on connect/disconnect) ---
+
+
+def test_connection_events_reemit_observe_state_with_connected_flag(tmp_path):
+    """qa-smoke issue 04: the controller listens to the connection, so a
+    connect / disconnect re-emits the observe view state carrying the new
+    ``connected`` flag — no unrelated event needed."""
+    h = build_harness(tmp_path, connect=False)
+    states: list[ObserveViewState] = []
+    h.controller.add_listener(states.append)
+    assert h.controller.snapshot.connected is False
+
+    h.connection.connect()
+    assert h.connection.wait(2.0)
+    assert h.connection.status == ConnectionStatus.CONNECTED
+    # the connect transition re-emitted the observe state, connected=True
+    assert states and states[-1].connected is True
+    assert h.controller.snapshot.connected is True
+
+    h.connection.disconnect()
+    assert h.connection.status == ConnectionStatus.DISCONNECTED
+    assert states[-1].connected is False
+    assert h.controller.snapshot.connected is False
+
+
+def test_connection_event_emission_is_marshalled_via_invoke_on_main(tmp_path):
+    """qa-smoke issue 04: like every other callback, the connection-event
+    re-emission goes through the controller's ``invoke_on_main`` (with the
+    app's main-loop marshalling the Observe page updates on the main
+    thread)."""
+    pending: list = []
+
+    def invoke(callback):
+        pending.append(callback)
+
+    h = build_harness(tmp_path, invoke_on_main=invoke, connect=False)
+    states: list[ObserveViewState] = []
+    h.controller.add_listener(states.append)
+
+    h.connection.connect()  # the connection's own notify is direct here
+    assert h.connection.wait(2.0)
+    assert h.connection.status == ConnectionStatus.CONNECTED
+    # the observe controller marshalled its re-emission — nothing delivered yet
+    assert states == []
+    while pending:
+        pending.pop(0)()
+    assert states and states[-1].connected is True
+
+
+def test_detach_removes_connection_and_queue_listeners(tmp_path):
+    """qa-smoke issue 04 teardown: :meth:`ObserveController.detach` removes
+    the connection listener (and the queue listener) — after detach, no
+    connection or queue event emits any more. Idempotent."""
+    h = build_harness(tmp_path, connect=False)
+    states: list[ObserveViewState] = []
+    h.controller.add_listener(states.append)
+    assert h.controller._on_connection_event in h.connection.listeners
+    assert h.controller._on_queue_event in h.queue_controller.listeners
+
+    h.controller.detach()
+    assert h.controller._on_connection_event not in h.connection.listeners
+    assert h.controller._on_queue_event not in h.queue_controller.listeners
+
+    n = len(states)
+    h.connection.connect()
+    assert h.connection.wait(2.0)
+    assert h.connection.status == ConnectionStatus.CONNECTED
+    h.queue_controller.add_entry(coord_entry(1.0, 2.0))
+    assert len(states) == n  # no emissions after detach
+
+    h.controller.detach()  # idempotent — must not raise
+
+
 def test_view_state_is_frozen_and_idle_by_default(harness):
     snap = harness.controller.snapshot
     assert isinstance(snap, ObserveViewState)
@@ -800,6 +873,7 @@ def test_view_state_is_frozen_and_idle_by_default(harness):
     assert snap.error is None and snap.session is None
     assert snap.preview_frame is None
     assert not snap.preview_running and not snap.night_active
+    assert snap.connected is True  # the harness is connected (qa-smoke issue 04)
     assert snap.queue_entries == ()
     with pytest.raises(dataclasses.FrozenInstanceError):
         snap.frames_stacked = 99  # type: ignore[misc]
