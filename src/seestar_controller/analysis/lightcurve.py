@@ -51,7 +51,7 @@ What lives here:
   top), :func:`full_window` (the data range with padding, the reset view),
   :func:`data_to_screen` / :func:`screen_to_data` (the data<->screen mapping
   with the INVERTED mag axis — brighter at the top, matching
-  :mod:`seestar_controller.photometry.results_view`), :func:`zoom_window_at`
+  :mod:`seestar_controller.qt.results_view` — the ported Qt results panel), :func:`zoom_window_at`
   (zoom around the cursor — the data point under the cursor stays fixed),
   and :func:`pan_window` (shift the window by a pixel drag).
 

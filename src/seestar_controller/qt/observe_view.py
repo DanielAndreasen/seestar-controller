@@ -94,6 +94,7 @@ from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.store.errors import SessionOpenError
 from seestar_controller.store.sessions import Session, get_open_session
 from seestar_controller.ui.connection import ConnectionStatus
+from seestar_controller.ui.mode import OFFLINE_PREVIEW_LABEL, OFFLINE_SCOPE_TOOLTIP
 
 from .queue_editor import QueueEditor
 from .session_log_dialog import SessionLogDialog
@@ -211,6 +212,11 @@ class ObserveView(QWidget):
         self._last_frame_key: tuple[Any, ...] | None = None
         self._log_dialog: SessionLogDialog | None = None
         self._stale_dialog: _StaleSessionDialog | None = None
+        #: offline-analysis ticket 01 (ported in pyside6-migration ticket
+        #: 12): while the app is in offline mode the scope-dependent night
+        #: controls are gated (disabled + offline tooltip) — see
+        #: :meth:`set_scope_gated`.
+        self._scope_gated = False
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -272,6 +278,15 @@ class ObserveView(QWidget):
         self._park_button = QPushButton("Park")
         self._park_button.setToolTip("Park the scope now")
         self._park_button.clicked.connect(self._on_park_clicked)
+        #: the default (connected-mode) tooltips of the night-control
+        #: buttons, kept so set_scope_gated can restore them when ungating
+        self._night_tooltips = {
+            self._start_button: "Start the queue against the connected scope",
+            self._pause_button: "Pause / resume the current target",
+            self._skip_button: "Skip the current target",
+            self._stop_button: "Stop the night gracefully",
+            self._park_button: "Park the scope now",
+        }
         self._log_button = QPushButton("Session log")
         self._log_button.setToolTip("Open the event log of the current session")
         self._log_button.clicked.connect(self._on_log_clicked)
@@ -445,6 +460,16 @@ class ObserveView(QWidget):
             "session": self._session_value.text(),
         }
 
+    def set_scope_gated(self, gated: bool) -> None:
+        """Gate/ungate the night controls + live preview (offline-analysis
+        ticket 01, ported in pyside6-migration ticket 12): in offline mode
+        every scope-dependent control is disabled and carries the offline
+        tooltip, and the preview placeholder reads "live preview
+        unavailable in offline mode"; ungating re-renders from the current
+        snapshot."""
+        self._scope_gated = bool(gated)
+        self._on_state(self._controller.snapshot)
+
     # -- rendering ---------------------------------------------------------------------
 
     def _on_state(self, state: ObserveViewState) -> None:
@@ -487,6 +512,9 @@ class ObserveView(QWidget):
                 # a bad frame must never break the view
                 self._preview_label.setText("preview frame could not be rendered")
         elif frame is None:
+            self._preview_placeholder.setText(
+                OFFLINE_PREVIEW_LABEL if self._scope_gated else "no preview yet"
+            )
             self._preview_stack.setCurrentWidget(self._preview_placeholder)
 
         # buttons — while a stop is in flight (state.stopping) the night
@@ -495,16 +523,26 @@ class ObserveView(QWidget):
         connected = self._controller.connection.status == ConnectionStatus.CONNECTED
         has_project = self._project is not None or self._controller.project is not None
         busy = state.stopping
+        # offline mode gates every scope action (offline-analysis ticket 01)
+        gated = self._scope_gated
+        for button in (
+            self._start_button,
+            self._pause_button,
+            self._skip_button,
+            self._stop_button,
+            self._park_button,
+        ):
+            button.setToolTip(OFFLINE_SCOPE_TOOLTIP if gated else self._night_tooltips[button])
         self._start_button.setEnabled(
-            connected and has_project and not state.night_active and not busy
+            connected and has_project and not state.night_active and not busy and not gated
         )
-        self._pause_button.setEnabled(state.night_active and not busy)
+        self._pause_button.setEnabled(state.night_active and not busy and not gated)
         self._pause_button.setText(
             "Resume" if state.executor_state.value == "paused" else "Pause"
         )
-        self._skip_button.setEnabled(state.night_active and not busy)
-        self._stop_button.setEnabled(state.night_active and not busy)
-        self._park_button.setEnabled(connected and not busy)
+        self._skip_button.setEnabled(state.night_active and not busy and not gated)
+        self._stop_button.setEnabled(state.night_active and not busy and not gated)
+        self._park_button.setEnabled(connected and not busy and not gated)
 
         # status row — the in-flight stop takes precedence: it is the feedback
         # that keeps the window from looking hung while the executor stops and

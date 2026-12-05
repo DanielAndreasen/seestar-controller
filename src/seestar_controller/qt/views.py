@@ -66,9 +66,12 @@ with an ``on_open_settings`` hook for the unset-site placeholder, and
 :class:`~seestar_controller.qt.astrometry_view.DriftPlotView` driven by the
 shared pure
 :class:`~seestar_controller.astrometry.controller.DriftController`, both
-passed in via :func:`build_view`). The other
-pages are placeholder pages until their follow-up migration tickets port
-them (projects).
+passed in via :func:`build_view`). The **Projects** page is ported too (pyside6-migration ticket 12 —
+:class:`~seestar_controller.qt.projects_view.ProjectsView`: the
+current-project banner + project list + new-project area + the stored-data
+browser, driven by the shared pure
+:class:`~seestar_controller.ui.project_controller.ProjectController` passed
+in via :func:`build_view`).
 
 The Qt shell's navigation entries are :data:`QT_VIEWS` — the pure-layer
 :data:`~seestar_controller.ui.state.VIEWS` plus the Qt-only
@@ -101,6 +104,7 @@ from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.photometry.picking import PickController
 from seestar_controller.photometry.run import RunController
 from seestar_controller.photometry.suggest import SuggestionController
+from seestar_controller.ui.project_controller import ProjectController
 from seestar_controller.ui.state import (
     VIEWS,
     AppState,
@@ -116,6 +120,7 @@ from .hr_diagram_view import HrDiagramView
 from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
+from .projects_view import ProjectsView
 from .visibility_view import VisibilityView
 
 #: Minimum content height of a page (pixels) — pages scroll instead of
@@ -154,8 +159,9 @@ def qt_view_by_id(view_id: Any) -> View:
 
 
 class PlaceholderView(QWidget):
-    """A placeholder page for a view that is still on GTK (ported by a
-    follow-up pyside6-migration ticket): a centered note naming the view."""
+    """A placeholder page for a view not ported yet: a centered note naming
+    the view (every pure-layer view is ported as of pyside6-migration
+    ticket 12, so only unknown future views hit this)."""
 
     def __init__(self, view_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -166,8 +172,7 @@ class PlaceholderView(QWidget):
             title = view_id
         layout = QVBoxLayout(self)
         label = QLabel(
-            f"{title}\n\nThis view is still on GTK — ported by a follow-up "
-            "pyside6-migration ticket."
+            f"{title}\n\nThis view is not ported yet."
         )
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet("color: #9a9996;")
@@ -306,6 +311,15 @@ class QtHrDiagramPage(HrDiagramView):
         super().__init__(**kwargs)
 
 
+class QtProjectsPage(ProjectsView):
+    """The Projects page: the ported project list + stored-data browser (the
+    pure-layer view id ``"projects"`` is :attr:`ProjectsView.view_id`), so
+    the window can treat every page uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -330,6 +344,8 @@ def build_view(
     project: Any = None,
     app_state: AppState | None = None,
     invoke_on_main: Any = None,
+    project_controller: ProjectController | None = None,
+    show_view: Any = None,
 ) -> QWidget:
     """Construct the widget for ``view_id``.
 
@@ -375,6 +391,14 @@ def build_view(
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
+
+    ``project_controller`` / ``show_view`` are forwarded to the Projects
+    page (pyside6-migration ticket 12 — a fresh
+    :class:`~seestar_controller.ui.project_controller.ProjectController` over
+    a default ``AppState`` is created when omitted, so the page also
+    constructs standalone; ``show_view`` is the app window's view switch,
+    called with ``"enhance"`` after a stored-data frame row opened a frame in
+    the shared viewer controller).
 
     Standalone fallback: when ``observe_controller`` is omitted, one is
     built over ``app_state`` — or, when that is omitted too, a default
@@ -474,4 +498,17 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtHrDiagramPage(**kwargs)
+    if view_id == "projects":
+        kwargs = {}
+        if project_controller is not None:
+            kwargs["project_controller"] = project_controller
+        if observe_controller is not None:
+            kwargs["observe_controller"] = observe_controller
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if show_view is not None:
+            kwargs["show_view"] = show_view
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtProjectsPage(**kwargs)
     return PlaceholderView(view_id)

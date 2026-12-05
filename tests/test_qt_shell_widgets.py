@@ -354,20 +354,26 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     from seestar_controller.qt.hr_diagram_view import HrDiagramView
     from seestar_controller.qt.lightcurve_view import LightcurvePage
     from seestar_controller.qt.photometry_view import PhotometryPage
-    from seestar_controller.qt.views import PlaceholderView, build_view
 
     # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
-    # are ported (tickets 01 + 03 + 04 + 05 + 06 + 09); the rest are
-    # placeholders
+    # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12); the
+    # rest are placeholders
+    from seestar_controller.qt.views import PlaceholderView, QtProjectsPage, build_view
+
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
     assert isinstance(build_view("astrometry"), AstrometryPage)
     assert isinstance(build_view("lightcurve"), LightcurvePage)
     assert isinstance(build_view("hr-diagram"), HrDiagramView)
-    for view_id in ("projects",):
-        page = build_view(view_id)
-        assert isinstance(page, PlaceholderView)
-        assert page.view_id == view_id
+    page = build_view("projects")
+    assert isinstance(page, QtProjectsPage)
+    assert page.view_id == "projects"
+    # every valid view id is now a real page (ticket 12 ported the last
+    # placeholder, projects); only unknown ids raise
+    from seestar_controller.qt.views import QT_VIEW_IDS
+
+    for view_id in QT_VIEW_IDS:
+        assert not isinstance(build_view(view_id), PlaceholderView)
     with pytest.raises(UnknownViewError):
         build_view("no-such-view")
     # standalone observe page wires the given queue controller (explicit

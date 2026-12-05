@@ -1,6 +1,6 @@
-"""The star-picker widget — the PySide6 port of
-:mod:`seestar_controller.photometry.star_picker` (pyside6-migration ticket
-04).
+"""The star-picker widget — the PySide6 port of the GTK star picker
+(the GTK :mod:`seestar_controller.photometry.star_picker` was removed in
+pyside6-migration ticket 11; this module is the port, ticket 04).
 
 This module imports ``PySide6`` at module top (it is a widget module, the
 only place allowed to): it is never imported by the pure layer

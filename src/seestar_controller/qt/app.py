@@ -166,7 +166,27 @@ via :func:`seestar_controller.qt.views.build_view`; the Observe page's
 :class:`~seestar_controller.qt.session_log_dialog.SessionLogDialog` (the
 capture's event log + the embedded session-report panel).
 
-The other pages are placeholders until their follow-up migration tickets.
+Projects / offline / recent chrome (pyside6-migration ticket 12): the
+application owns a shared
+:class:`~seestar_controller.ui.project_controller.ProjectController` over
+the same state — ``restore()`` re-opens the persisted ``last_project`` on
+startup (clearing a stale one) and ``attach_controllers()`` pushes the
+current project to every shared controller with a ``set_project()`` (so
+``ViewerController.project`` — and every page following it — is set), the
+window's Projects page (:func:`seestar_controller.qt.views.build_view`
+with ``"projects"``) lists / creates / opens / deletes projects and browses
+the current project's stored sessions & frames (Stitch mosaic / Stack subs
+/ Session report buttons, frame rows opening in the shared viewer, live
+re-render on frame-stored events). The window also owns the shared
+:class:`~seestar_controller.ui.mode.ModeController` (offline vs connected —
+a successful connect or a normal project open switches back to connected;
+the guarded :meth:`SeestarWindow.open_project_offline` switches to offline
+without touching the link layer) with an offline banner + gated scope
+actions (toolbar Connect button, the Observe page's night controls + live
+preview), the App > **Open project (offline)…** action, and the
+recent-projects list
+(:class:`~seestar_controller.ui.recent.RecentProjects`, persisted next to
+the settings file) surfaced as the App > **Recent projects** submenu.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -182,14 +202,19 @@ from __future__ import annotations
 import logging
 import sys
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSplitter,
@@ -213,8 +238,12 @@ from seestar_controller.photometry import (
     RunController,
     SuggestionController,
 )
+from seestar_controller.store.errors import ProjectError
 from seestar_controller.ui.connection import ConnectionController
+from seestar_controller.ui.mode import OFFLINE_BANNER_TITLE, AppMode, ModeController
 from seestar_controller.ui.notifications import NotificationBus, NotificationController
+from seestar_controller.ui.project_controller import ProjectController, ProjectEvent
+from seestar_controller.ui.recent import RECENT_FILE_NAME, RecentProjects
 from seestar_controller.ui.settings import SettingsController, comp_search_radius_deg
 from seestar_controller.ui.state import (
     DEFAULT_WINDOW_HEIGHT,
@@ -383,12 +412,58 @@ class SeestarQtApplication(QApplication):
         self.drift_controller = DriftController(
             viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
         )
+        # Projects page (pyside6-migration ticket 12): the shared project
+        # controller over the same state (project root from settings,
+        # last_project persisted). restore() re-opens the last project when
+        # it still exists and clears a stale last_project otherwise;
+        # attach_controllers() then pushes the current project (restored or
+        # not) to every shared controller with a set_project(), and keeps
+        # pushing it on every later change — so ViewerController.project (and
+        # every page following it) is set.
+        self.project_controller = ProjectController(self.state)
+        self.project_controller.restore()
+        self.project_controller.attach_controllers(
+            observe=self.observe_controller,
+            viewer=self.viewer_controller,
+            picker=self.picker_controller,
+            run=self.run_controller,
+            lightcurve=self.lightcurve_controller,
+            period=self.period_controller,
+            quality=self.quality_controller,
+            movers=self.mover_controller,
+            crossmatch=self.crossmatch_controller,
+            hr_diagram=self.hr_diagram_controller,
+            scan=self.scan_controller,
+        )
+        # Offline mode (offline-analysis ticket 01, ported in ticket 12): the
+        # shared mode controller (offline vs connected, default connected); a
+        # successful connect switches the mode back to connected, and a
+        # normal project open/create does too (the guarded offline open does
+        # not — see ModeController.open_project_offline).
+        self.mode_controller = ModeController()
+        self.mode_controller.attach_connection(self.connection_controller)
+        self.mode_controller.attach_project_controller(self.project_controller)
+        # Recent projects (offline-analysis ticket 03, ported in ticket 12):
+        # the recent-projects list, persisted next to the settings file.
+        self.recent = RecentProjects.load(
+            path=self.state.settings_path.parent / RECENT_FILE_NAME
+        )
         self.settings_controller.add_listener(self._on_settings_changed)
+        self._last_project_root = self.state.get_setting("project_root")
 
     def _on_settings_changed(self, values: dict[str, str]) -> None:
         """Settings observer: keep the shared photometry comp-search radius in
-        sync with the configured value (set_radius is a no-op when unchanged)."""
+        sync with the configured value (set_radius is a no-op when unchanged),
+        and re-list the projects when the project root changed (projects-view
+        ticket 02 — e.g. the user fixed an unwritable root in Settings)."""
         self.suggest_controller.set_radius(comp_search_radius_deg(values))
+        root = values.get("project_root", "")
+        # getattr guards: tests may drive this observer with a minimal
+        # namespace that only carries suggest_controller (no project state)
+        project_controller = getattr(self, "project_controller", None)
+        if project_controller is not None and root != getattr(self, "_last_project_root", None):
+            self._last_project_root = root
+            project_controller.refresh()
 
 
 class SeestarWindow(QMainWindow):
@@ -425,6 +500,9 @@ class SeestarWindow(QMainWindow):
         quality_controller: QualityController | None = None,
         hr_diagram_controller: HrDiagramController | None = None,
         drift_controller: DriftController | None = None,
+        project_controller: ProjectController | None = None,
+        mode_controller: ModeController | None = None,
+        recent: RecentProjects | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -503,6 +581,38 @@ class SeestarWindow(QMainWindow):
             if drift_controller is not None
             else app.drift_controller
         )
+        # Projects page (pyside6-migration ticket 12): the shared project
+        # controller. When the app owns one it is used (the app already
+        # restored last_project and attached its controllers to it);
+        # otherwise (explicit argument, or a standalone window without an app
+        # controller) the given/fresh one is attached to the window's
+        # controllers here, so a current-project change (Projects view
+        # create/open) is pushed to all of them via their set_project().
+        if project_controller is not None:
+            self._project_controller = project_controller
+            self._attach_project_followers()
+        elif getattr(app, "project_controller", None) is not None:
+            self._project_controller = app.project_controller
+        else:
+            self._project_controller = ProjectController(self._state)
+            self._attach_project_followers()
+        # Offline mode + recent projects (ticket 12), same fallback pattern.
+        if mode_controller is not None:
+            self._mode_controller = mode_controller
+        elif getattr(app, "mode_controller", None) is not None:
+            self._mode_controller = app.mode_controller
+        else:
+            self._mode_controller = ModeController()
+            self._mode_controller.attach_connection(self._connection_controller)
+            self._mode_controller.attach_project_controller(self._project_controller)
+        if recent is not None:
+            self._recent = recent
+        elif getattr(app, "recent", None) is not None:
+            self._recent = app.recent
+        else:
+            self._recent = RecentProjects.load(
+                path=self._state.settings_path.parent / RECENT_FILE_NAME
+            )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
 
@@ -516,6 +626,23 @@ class SeestarWindow(QMainWindow):
         self._settings_action.setObjectName("settingsAction")
         self._settings_action.triggered.connect(self.open_settings)
         app_menu.addAction(self._settings_action)
+        app_menu.addSeparator()
+        # Offline-analysis ticket 01 (ported in pyside6-migration ticket 12):
+        # the "Open project (offline)…" action — opens a project directory
+        # from the store WITHOUT starting the link layer (see
+        # :meth:`open_project_offline`).
+        self._open_offline_action = QAction("Open project (offline)…", self)
+        self._open_offline_action.setObjectName("openOfflineAction")
+        self._open_offline_action.triggered.connect(self._on_open_offline_action)
+        app_menu.addAction(self._open_offline_action)
+        # Offline-analysis ticket 03: the "Recent projects" submenu —
+        # one-click reopening (one item per entry, most-recent-first, offline
+        # entries labelled) plus "Clear recent projects"; rebuilt on every
+        # recent-list change (see :meth:`_rebuild_recent_menu`).
+        self._recent_menu = QMenu("&Recent projects", self)
+        self._recent_menu.setObjectName("recentMenu")
+        app_menu.addMenu(self._recent_menu)
+        self._rebuild_recent_menu()
         app_menu.addSeparator()
         quit_action = QAction("&Quit", self)
         quit_action.triggered.connect(self.close)
@@ -548,6 +675,17 @@ class SeestarWindow(QMainWindow):
         central_layout.setContentsMargins(0, 0, 0, 0)
         central_layout.setSpacing(0)
 
+        # Offline-analysis ticket 01 (ported in ticket 12): the offline-mode
+        # banner, visible only in offline mode (above everything else).
+        self._offline_banner = QLabel(OFFLINE_BANNER_TITLE)
+        self._offline_banner.setObjectName("offlineBanner")
+        self._offline_banner.setWordWrap(True)
+        self._offline_banner.setStyleSheet(
+            "background: #e6a817; color: #000; padding: 6px 12px;"
+        )
+        self._offline_banner.setVisible(False)
+        central_layout.addWidget(self._offline_banner)
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._sidebar = QListWidget()
         self._sidebar.setMinimumWidth(SIDEBAR_WIDTH)
@@ -577,6 +715,11 @@ class SeestarWindow(QMainWindow):
                 drift_controller=self._drift_controller,
                 app_state=self._state,
                 on_open_settings=self.open_settings,
+                # ticket 12: the Projects page is driven by the shared project
+                # controller; its stored-data frame rows open frames in the
+                # shared viewer and then switch to the Enhance view
+                project_controller=self._project_controller,
+                show_view=self.show_view,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -600,6 +743,18 @@ class SeestarWindow(QMainWindow):
             invoke_on_main=invoke_on_main,
             on_open_log=self.open_notification_log,
         )
+
+        # Ticket 12: record every current project in the recent list (the
+        # offline flag is the mode at event time — the mode controller's own
+        # listener runs first, so a NORMAL open/create has already switched
+        # back to connected here; the guarded offline open re-records with
+        # ``offline=True`` in :meth:`open_project_offline`), rebuild the
+        # recent menu on every recent-list change, and render the mode
+        # (banner + gated scope actions) on every mode change.
+        self._project_controller.add_listener(self._on_project_event_recent)
+        self._recent.add_listener(lambda *_a: self._rebuild_recent_menu())
+        self._mode_controller.add_listener(self._on_mode_changed)
+        self._on_mode_changed(self._mode_controller.mode)
 
         # --- navigation: sidebar row -> stack page + pure state -----------------
         self._sidebar.currentRowChanged.connect(self._on_sidebar_changed)
@@ -772,6 +927,38 @@ class SeestarWindow(QMainWindow):
         return self._drift_controller
 
     @property
+    def project_controller(self) -> ProjectController:
+        """The shared project controller (the Projects page renders it,
+        pyside6-migration ticket 12)."""
+        return self._project_controller
+
+    @property
+    def mode_controller(self) -> ModeController:
+        """The shared offline/connected mode controller (ticket 12)."""
+        return self._mode_controller
+
+    @property
+    def recent(self) -> RecentProjects:
+        """The recent-projects list (persisted next to the settings file,
+        offline-analysis ticket 03, ported in ticket 12)."""
+        return self._recent
+
+    @property
+    def offline_banner(self) -> QLabel:
+        """The offline-mode banner (visible only in offline mode)."""
+        return self._offline_banner
+
+    @property
+    def open_offline_action(self) -> QAction:
+        """The App > Open project (offline)… action."""
+        return self._open_offline_action
+
+    @property
+    def recent_menu(self) -> QMenu:
+        """The App > Recent projects submenu (rebuilt on every change)."""
+        return self._recent_menu
+
+    @property
     def settings_dialog(self) -> SettingsDialog | None:
         """The currently open settings dialog (None when closed)."""
         return self._settings_dialog
@@ -813,6 +1000,139 @@ class SeestarWindow(QMainWindow):
         self._notification_log_dialog.show()
         return self._notification_log_dialog
 
+    # -- projects / offline / recent (pyside6-migration ticket 12) --------------
+
+    def _attach_project_followers(self) -> None:
+        """Push the current project to every window controller with a
+        ``set_project()`` (projects-view ticket 01), now and on every change."""
+        self._project_controller.attach_controllers(
+            observe=self._observe_controller,
+            viewer=self._viewer_controller,
+            picker=self._picker_controller,
+            run=self._run_controller,
+            lightcurve=self._lightcurve_controller,
+            period=self._period_controller,
+            quality=self._quality_controller,
+            movers=self._mover_controller,
+            crossmatch=self._crossmatch_controller,
+            hr_diagram=self._hr_diagram_controller,
+            scan=self._scan_controller,
+        )
+
+    def open_project_offline(self, path: str | Path) -> Any:
+        """Open the project at ``path`` from the project store WITHOUT
+        starting the link layer or any session (offline-analysis ticket 01),
+        and switch the window to offline mode (banner revealed, scope actions
+        gated). Returns the opened project.
+
+        This is pure store access through the shared project controller — the
+        connection controller / link layer is never touched (no device
+        factory call, no session). Store errors
+        (:class:`~seestar_controller.store.errors.ProjectError`,
+        ``ValueError``, ``OSError``) propagate and leave the mode unchanged.
+        """
+        project = self._mode_controller.open_project_offline(
+            self._project_controller, path
+        )
+        # record the project as most recent with the offline flag — the
+        # project-event listener fired while the mode was still connected
+        # (the offline-open guard), so re-record now that the mode has
+        # switched to offline (record dedups by path)
+        self._recent.record(project.path, project.name, offline=True)
+        # show the opened project's data (the Projects page lists it as current)
+        self.show_view("projects")
+        return project
+
+    def _on_open_offline_action(self) -> None:
+        """The Open project (offline)… action handler: ask for a project
+        directory and open it offline (store only — the link layer is never
+        started; see :meth:`open_project_offline`)."""
+        path = QFileDialog.getExistingDirectory(self, "Open project (offline)")
+        if not path:
+            return
+        try:
+            self.open_project_offline(path)
+        except (ProjectError, ValueError, OSError) as exc:
+            self._toasts.show_toast(f"Cannot open offline: {exc}")
+
+    def _on_project_event_recent(self, event: ProjectEvent) -> None:
+        """Project-controller listener: record the current project in the
+        recent list. The offline flag is the mode at event time — the mode
+        controller's own listener runs first, so a NORMAL open/create has
+        already switched back to connected here; the guarded offline open
+        re-records with ``offline=True`` in :meth:`open_project_offline`."""
+        if event.current is None:
+            return
+        self._recent.record(
+            event.current.path,
+            event.current.name,
+            offline=self._mode_controller.is_offline,
+        )
+
+    def _rebuild_recent_menu(self) -> None:
+        """Rebuild the App > Recent projects submenu: one item per entry
+        (most-recent-first, offline entries labelled "(offline)"), a
+        separator + "Clear recent projects" when non-empty, else a disabled
+        placeholder."""
+        menu = self._recent_menu
+        menu.clear()
+        entries = self._recent.entries
+        if entries:
+            for entry in entries:
+                label = entry.name or Path(entry.path).name
+                if entry.offline:
+                    label = f"{label} (offline)"
+                action = QAction(label, menu)
+                action.setData(entry.path)
+                action.triggered.connect(
+                    lambda _checked=False, p=entry.path: self._on_open_recent(p)
+                )
+                menu.addAction(action)
+            menu.addSeparator()
+            clear_action = QAction("Clear recent projects", menu)
+            clear_action.setObjectName("clearRecentAction")
+            clear_action.triggered.connect(self._on_clear_recent)
+            menu.addAction(clear_action)
+        else:
+            placeholder = QAction("No recent projects", menu)
+            placeholder.setEnabled(False)
+            menu.addAction(placeholder)
+
+    def _on_open_recent(self, path: str | Path) -> None:
+        """Reopen the recent project at ``path`` — offline entries through the
+        store-only offline path, normal entries through the project
+        controller — with a toast on a store error."""
+        entry = self._recent.entry_for(path)
+        if entry is None:
+            self._toasts.show_toast(f"Not in recent projects: {path}")
+            return
+        try:
+            if entry.offline:
+                self.open_project_offline(entry.path)
+            else:
+                self._project_controller.open_project(entry.path)
+                self.show_view("projects")
+        except (ProjectError, ValueError, OSError) as exc:
+            self._toasts.show_toast(f"Cannot open project: {exc}")
+
+    def _on_clear_recent(self) -> None:
+        """Empty the recent list (the "Clear recent projects" menu item)."""
+        self._recent.clear()
+
+    def _on_mode_changed(self, mode: AppMode) -> None:
+        """Mode listener (offline-analysis ticket 01): offline -> reveal the
+        banner and gate every scope-dependent action (the toolbar
+        Connect/Disconnect button, the Observe page's night controls + live
+        preview); connected -> hide the banner and ungate."""
+        offline = mode == AppMode.OFFLINE
+        self._offline_banner.setVisible(offline)
+        self._connection_panel.set_scope_gated(offline)
+        observe_page = self.view_page("observe")
+        from seestar_controller.qt.observe_view import ObserveView
+
+        if isinstance(observe_page, ObserveView):
+            observe_page.set_scope_gated(offline)
+
     def show_view(self, view_id: str) -> None:
         """Switch the stack to ``view_id`` (sidebar row + pure state follow)."""
         for i in range(self._sidebar.count()):
@@ -844,6 +1164,7 @@ class SeestarWindow(QMainWindow):
         size: QSize = self.size()
         try:
             self._state.set_window_geometry(width=size.width(), height=size.height())
+            self._state.save()
         except Exception:
             logger.debug("could not capture window geometry", exc_info=True)
         self._toasts.detach()

@@ -1,17 +1,16 @@
 """The PySide6 (Qt for Python) desktop shell — the widget layer of the
 pyside6-migration (``.scratch/pyside6-migration/spec.md``, ticket 01).
 
-This package is the PySide6 counterpart of the legacy GTK4/libadwaita
-:mod:`seestar_controller.ui` package, which stays in the tree until the
-follow-up migration tickets port the remaining views (then GTK is removed).
+Since pyside6-migration ticket 11 this package IS the whole widget layer —
+the legacy GTK4/libadwaita widget modules were deleted; only the pure,
+toolkit-free controllers of :mod:`seestar_controller.ui` remain there.
 
 - **Widget layer (this package)** — :mod:`.app` (the ``QApplication`` +
   main window: top toolbar with the connection panel + notifications button,
   sidebar navigation over a ``QStackedWidget``, toast area, settings-dialog
   hook point, geometry save/restore through the pure
-  :mod:`seestar_controller.ui.state`), :mod:`.views` (the view factory — the
-  Observe page is real, the other pages are placeholders until their
-  follow-up tickets), :mod:`.toast` (the toast presenter bridging the pure
+  :mod:`seestar_controller.ui.state`), :mod:`.views` (the view factory —
+  every pure-layer page is ported as of ticket 12), :mod:`.toast` (the toast presenter bridging the pure
   :mod:`seestar_controller.ui.notifications.NotificationBus` to Qt),
   :mod:`.settings_dialog` (the settings dialog bound to the pure
   :class:`~seestar_controller.ui.settings.SettingsController`),
@@ -132,6 +131,8 @@ _WIDGET_EXPORTS = {
     "ObserveView": "observe_view",
     "PhotometryPage": "photometry_view",
     "PickCanvas": "star_picker",
+    "ProjectsView": "projects_view",
+    "QtProjectsPage": "views",
     "MagPlotCanvas": "results_view",
     "QueueEditor": "queue_editor",
     "ResultsPanel": "results_view",
