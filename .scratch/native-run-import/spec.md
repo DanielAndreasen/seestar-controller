@@ -1,6 +1,6 @@
 # Spec: native-run-import
 
-Status: implemented (ticket 01, branch wt/native-import)
+Status: implemented in b05f14f (merged to master)
 
 ## Problem Statement
 

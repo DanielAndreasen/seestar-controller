@@ -4,7 +4,7 @@
 
 **Blocked by:** None (project-store, sub-frames done).
 
-**Status:** implemented (branch wt/native-import)
+**Status:** implemented in b05f14f (merged to master)
 
 - [x] Pure importer module (no gi/link): scan, classify, parse FITS headers, session splitting — research: `.scratch/native-import-research/findings.md` §7
 - [x] Copy files + write session/frame rows into destination project (existing or new)
