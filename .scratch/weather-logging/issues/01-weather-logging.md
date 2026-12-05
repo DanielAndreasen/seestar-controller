@@ -4,7 +4,7 @@
 
 **Blocked by:** None (project-store sessions done; default location from `.scratch/multi-location/` — if that lands later, fall back to current `site_*` settings).
 
-**Status:** implemented (branch wt/weather)
+**Status:** implemented in 401f340 (merged to master)
 
 - [x] Pure weather module: Open-Meteo fetch (stdlib, injectable fetcher — no network in tests) + response parsing
 - [x] `store/schema.py` + `store/`: `weather_log` table, log/list functions

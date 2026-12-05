@@ -1,6 +1,6 @@
 # Spec: weather-logging
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in 401f340 (merged to master)
 
 ## Problem Statement
 
