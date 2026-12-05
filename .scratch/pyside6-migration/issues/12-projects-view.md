@@ -9,7 +9,7 @@
 
 **Blocked by:** 02-10 (merged). Land together with or before 11.
 
-**Status:** implemented in 77c90f5 (local only, not merged)
+**Status:** implemented (merged to master in 4f8bc13)
 
 - [x] `qt/projects_view.py` + wiring in `qt/views.py`/`qt/app.py` (ProjectController, last_project restore, attach_controllers)
 - [x] Recent-projects menu + offline banner/mode + open-offline action in the qt shell

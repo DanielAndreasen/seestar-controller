@@ -4,7 +4,7 @@
 
 **Blocked by:** 02, 03, 04, 05, 06, 07, 08, 09, 10.
 
-**Status:** implemented in 9d59a89 (local only, not merged)
+**Status:** implemented (merged to master in 4f8bc13)
 
 - [x] Delete GTK widget modules + `gui-gtk` + gi allowlist entries; update tests (retarget widget tests to qt equivalents, drop gi importorskip suites)
 - [x] Boundary test asserts no gi anywhere in src/ AND no PySide6 imports in pure modules; `import seestar_controller.ui` stays toolkit-free
