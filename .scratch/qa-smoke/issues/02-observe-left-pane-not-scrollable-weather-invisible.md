@@ -10,4 +10,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §2.
 
-**Status:** needs-triage
+**Status:** fixed in d314d46 (branch wt/qa-02-layout, local only — not merged)
