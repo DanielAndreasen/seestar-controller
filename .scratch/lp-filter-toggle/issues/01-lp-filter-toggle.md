@@ -4,7 +4,7 @@
 
 **Blocked by:** None (ui-shell, seestar-link done).
 
-**Status:** ready-for-agent
+**Status:** implemented in fd5e62a (merged to master)
 
 - [x] `link/device.py`: `Device.set_lp_filter(on: bool)`, wheel position / lp_filter state on `DeviceState`; gating while mode != idle
 - [x] `link/mock_scope.py`: wheel slots, `set_wheel_position`, `set_setting.stack_lenhance`, `WheelMove`/`get_wheel_position`, `View.lp_filter` read-back

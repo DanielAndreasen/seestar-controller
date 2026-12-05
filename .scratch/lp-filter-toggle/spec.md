@@ -1,6 +1,6 @@
 # Spec: lp-filter-toggle
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in fd5e62a (merged to master)
 
 ## Problem Statement
 
