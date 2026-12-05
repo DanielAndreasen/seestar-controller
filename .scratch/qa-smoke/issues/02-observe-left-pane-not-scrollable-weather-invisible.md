@@ -10,4 +10,4 @@
 
 **Evidence:** `.scratch/qa-smoke/report.md` §2.
 
-**Status:** fixed in d314d46 (branch wt/qa-02-layout, local only — not merged)
+**Status:** fixed in d314d46 (merged to master)
