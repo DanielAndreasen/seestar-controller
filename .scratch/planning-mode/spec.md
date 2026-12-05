@@ -1,6 +1,6 @@
 # Spec: planning-mode
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in 8c76938 (merged to master)
 
 ## Problem Statement
 
