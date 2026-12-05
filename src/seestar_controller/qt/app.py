@@ -26,13 +26,14 @@ left (pyside6-migration ticket 02 — Connect/Disconnect button + status
 label) and a notifications button on the right (opens the user-invoked
 :class:`~seestar_controller.qt.notification_log.NotificationLogDialog`);
 the central widget is a vertical box: a horizontal :class:`QSplitter`
-(sidebar :class:`QListWidget` with one row per pure-layer
-:class:`~seestar_controller.ui.state.View` + a :class:`QStackedWidget` with
+(sidebar :class:`QListWidget` with one row per
+:data:`~seestar_controller.qt.views.QT_VIEWS` entry — the pure-layer views
+plus the Qt-only astrometry page — + a :class:`QStackedWidget` with
 one page per view) on top and a :class:`ToastArea` at the bottom (ticket 04
 — non-modal notification toasts). Selecting a sidebar row switches the
 stack page and updates the pure-layer
 :class:`~seestar_controller.ui.state.AppState` (single source of truth for
-the current view).
+the current view; Qt-only pages keep the last pure view there).
 
 Settings (ui-shell ticket 02 hook point): the **App > Settings…** menu
 action presents a :class:`~seestar_controller.qt.settings_dialog.SettingsDialog`
@@ -93,8 +94,18 @@ settings (kept in sync by a settings listener), and a shared
 controller (its ``invoke_on_main`` is :func:`invoke_on_main`, so
 worker-thread run store calls and notifications land on the Qt main
 thread). The window passes all four to the Photometry page, whose star
-picker + suggestions panel + results panel render their snapshots. The
-other pages are placeholders until their follow-up migration tickets.
+picker + suggestions panel + results panel render their snapshots.
+
+Astrometry (pyside6-migration ticket 05): the **Astrometry** page
+(``build_view("astrometry")`` — a Qt-shell navigation entry beyond the
+pure-layer view list) reuses the shared
+:class:`~seestar_controller.astrometry.controller.SolveController` (which
+follows the shared viewer controller, marshalling worker-thread results via
+:func:`invoke_on_main`): its solve controls (the ticket-03 solve panel) and
+its annotated-image canvas with the WCS overlay (rendered through the
+controller's public annotated-export on a worker thread) both follow the
+stack open in the shared viewer. The other pages are placeholders until
+their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
 ``closeEvent`` into the pure layer, which persists it atomically to the
@@ -143,8 +154,8 @@ from seestar_controller.ui.settings import SettingsController, comp_search_radiu
 from seestar_controller.ui.state import (
     DEFAULT_WINDOW_HEIGHT,
     DEFAULT_WINDOW_WIDTH,
-    VIEWS,
     AppState,
+    UnknownViewError,
     load_state,
 )
 
@@ -152,7 +163,7 @@ from .connection_panel import ConnectionPanel
 from .notification_log import NotificationLogDialog
 from .settings_dialog import SettingsDialog
 from .toast import NotificationToasts, ToastArea
-from .views import build_view
+from .views import QT_VIEWS, build_view
 
 logger = logging.getLogger(__name__)
 
@@ -392,7 +403,7 @@ class SeestarWindow(QMainWindow):
         self._sidebar.setMinimumWidth(SIDEBAR_WIDTH)
         self._sidebar.setMaximumWidth(280)
         self._view_stack = QStackedWidget()
-        for view in VIEWS:
+        for view in QT_VIEWS:
             item = QListWidgetItem(view.title)
             item.setData(Qt.ItemDataRole.UserRole, view.id)
             self._sidebar.addItem(item)
@@ -617,8 +628,14 @@ class SeestarWindow(QMainWindow):
             return
         view_id = item.data(Qt.ItemDataRole.UserRole)
         self._view_stack.setCurrentIndex(row)
-        if self._state.current_view_id != view_id:
-            self._state.select_view(view_id)
+        try:
+            if self._state.current_view_id != view_id:
+                self._state.select_view(view_id)
+        except UnknownViewError:
+            # a Qt-only navigation entry (qt.views.EXTRA_VIEWS, e.g. the
+            # astrometry page): not a pure-layer view id, so the pure state
+            # keeps tracking the last pure view
+            pass
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Capture the window geometry into the pure layer (persisted on save)."""

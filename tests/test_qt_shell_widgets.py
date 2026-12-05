@@ -32,7 +32,6 @@ from seestar_controller.ui.notifications import (
 from seestar_controller.ui.state import (
     DEFAULT_VIEW_ID,
     EDITABLE_SETTINGS_KEYS,
-    VIEWS,
     UnknownViewError,
 )
 
@@ -149,8 +148,12 @@ def window(qt_app):
 
 
 def test_window_has_sidebar_row_and_stack_page_per_view(window):
-    assert window.sidebar.count() == len(VIEWS)
-    for view in VIEWS:
+    from seestar_controller.qt.views import QT_VIEWS
+
+    # one row per Qt-shell navigation entry: the pure-layer views plus the
+    # Qt-only astrometry page (pyside6-migration ticket 05)
+    assert window.sidebar.count() == len(QT_VIEWS)
+    for view in QT_VIEWS:
         page = window.view_page(view.id)
         assert page.property("view_id") == view.id
     # initial selection follows the pure state
@@ -183,15 +186,36 @@ def test_sidebar_selection_switches_stack_and_pure_state(window):
     assert window.state.current_view_id == "photometry"
 
 
+def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
+    """pyside6-migration ticket 05: the Astrometry page is a Qt-shell
+    navigation entry (beyond the pure-layer views) wired to the app's shared
+    solve controller; selecting it switches the stack page while the pure
+    state keeps tracking the last pure view (the id is not a pure view id)."""
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+
+    page = window.view_page("astrometry")
+    assert isinstance(page, AstrometryPage)
+    assert page.solve_controller is qt_app.solve_controller
+    assert page.viewer_controller is qt_app.viewer_controller
+    assert page.solve_panel.controller is qt_app.solve_controller
+    assert page.annotated_view.controller is qt_app.solve_controller
+    window.show_view("astrometry")
+    assert window.view_stack.currentWidget().property("view_id") == "astrometry"
+    # the pure state is unchanged (astrometry is not a pure-layer view id)
+    assert window.state.current_view_id == DEFAULT_VIEW_ID
+
+
 def test_build_view_placeholders_and_unknown_id(qt_app):
+    from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.views import PlaceholderView, build_view
 
-    # observe + enhance + photometry are ported (tickets 01 + 03 + 04); the
-    # rest are placeholders
+    # observe + enhance + photometry + astrometry are ported (tickets 01 +
+    # 03 + 04 + 05); the rest are placeholders
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
+    assert isinstance(build_view("astrometry"), AstrometryPage)
     for view_id in ("lightcurve", "hr-diagram", "projects"):
         page = build_view(view_id)
         assert isinstance(page, PlaceholderView)

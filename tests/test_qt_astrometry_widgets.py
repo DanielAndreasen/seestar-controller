@@ -1,0 +1,433 @@
+"""Widget-layer tests for the PySide6 Astrometry page (pyside6-migration
+ticket 05, porting the standalone astrometry widgets of
+:mod:`seestar_controller.astrometry.view`) — these SKIP when PySide6 is not
+installed (headless CI without the ``gui`` extra) via
+``pytest.importorskip("PySide6")``, mirroring the gi guard pattern. When
+PySide6 IS installed they run headless on the offscreen QPA platform
+(``QT_QPA_PLATFORM=offscreen`` from tests/conftest.py); every widget test
+requests the session-scoped ``qapp`` fixture (xdist workers crash if a
+QWidget is built without a QApplication). No network: the store fixtures
+are synthetic tmp projects and the plate-solver boundary
+``astrometry.session.solve_frame`` is monkeypatched (or a duck-typed fake
+controller is used).
+
+What is asserted when they run: the wiring —
+``build_view("astrometry", solve_controller=..., viewer_controller=...,
+show_toast=..., invoke_on_main=...)`` hands the shared pure solve controller
+to the Astrometry page (standalone construction creates its own following
+its own viewer controller), the page is a Qt-shell navigation entry
+(:data:`seestar_controller.qt.views.QT_VIEWS` — the pure view list plus the
+Qt-only astrometry entry), and an unknown id still raises
+:class:`~seestar_controller.ui.state.UnknownViewError`. Behavior against a
+tmp project with two synthetic stacks: the annotated-image canvas follows
+the stack open in the shared viewer controller and renders it through the
+pure annotated export (PNG on the canvas, placeholder when no stack), the
+page's solve controls run the solve on a daemon worker thread with the
+completion (toast + WCS-overlay re-render) marshalled onto the Qt main
+thread through ``QTimer.singleShot(0, QApplication.instance(), cb)``, and
+after a solve the canvas shows the WCS overlay of the re-written frame with
+the WCS readout in the info line. The worker-thread regression tests assert
+the render/solve ops run on the worker thread and land on the main thread.
+"""
+
+import io
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QEventLoop
+from PySide6.QtWidgets import QApplication
+from test_astrometry_view import CARDS, REQ_DEC_DEG, REQ_RA_DEG
+from test_qt_enhance_widgets import (
+    DATE1,
+    DATE2,
+    T0,
+    fits_bytes,
+    frozen,
+    pump,
+    synthetic_image,
+)
+
+from seestar_controller.astrometry import SolveController, SolveResult
+from seestar_controller.astrometry import session as astrometry_session
+from seestar_controller.enhance import ViewerController
+from seestar_controller.store import (
+    KIND_STACK,
+    create_project,
+    load_frame_wcs,
+    start_session,
+    store_frame,
+)
+from seestar_controller.ui.state import UnknownViewError
+
+PNG_MAGIC = b"\x89PNG"
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """One QApplication for the whole session (offscreen via conftest)."""
+    return QApplication.instance() or QApplication([])
+
+
+def wait_until(qapp, predicate, timeout: float = 10.0) -> bool:
+    """Pump the Qt event loop until ``predicate`` holds (offscreen there is
+    no real main loop running in tests, so the queued zero-timer
+    ``invoke_on_main`` callbacks only run while pumping)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pump(qapp, rounds=5)
+        if predicate():
+            return True
+        time.sleep(0.01)
+    pump(qapp)
+    return predicate()
+
+
+@pytest.fixture()
+def project(tmp_path):
+    """A tmp project with one session and two stored stacks."""
+    p = create_project("M 42 astrometry", root=tmp_path / "projects")
+    session = start_session(p, clock=frozen(T0))
+    store_frame(
+        p, session, KIND_STACK,
+        fits_bytes(synthetic_image(64, seed=1), date_obs=DATE1, obj="M 42"),
+        meta={"target": "M 42"},
+    )
+    store_frame(
+        p, session, KIND_STACK,
+        fits_bytes(synthetic_image(64, seed=2), date_obs=DATE2, obj="M 31"),
+        meta={"target": "M 31"},
+    )
+    yield p
+    p.close()
+
+
+@pytest.fixture()
+def viewer_controller(project):
+    return ViewerController(project)
+
+
+@pytest.fixture()
+def solve_controller(viewer_controller):
+    """The shared pure solve controller over the shared viewer controller,
+    marshalling through the Qt zero-timer like the app binds it."""
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    return SolveController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
+
+
+# --- wiring: build_view('astrometry') + the navigation entries -------------------
+
+
+def test_build_view_astrometry_wires_controllers(qapp):
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.views import build_view
+
+    vc = ViewerController()
+    sc = SolveController(viewer_controller=vc)
+    toasts: list[str] = []
+    page = build_view(
+        "astrometry",
+        viewer_controller=vc,
+        solve_controller=sc,
+        show_toast=toasts.append,
+    )
+    try:
+        assert isinstance(page, AstrometryPage)
+        assert page.view_id == "astrometry"
+        assert page.solve_controller is sc
+        assert page.viewer_controller is vc
+        assert page.solve_panel.controller is sc
+        assert page.annotated_view.controller is sc
+        # the page carries the solve controls + the annotated canvas
+        assert page.solve_panel.solve_button.text() == "Solve"
+        assert page.annotated_view.canvas is not None
+    finally:
+        page.deleteLater()
+    # standalone: a fresh solve controller following a fresh viewer controller
+    standalone = build_view("astrometry")
+    try:
+        assert isinstance(standalone, AstrometryPage)
+        assert (
+            standalone.solve_controller.viewer_controller
+            is standalone.viewer_controller
+        )
+    finally:
+        standalone.deleteLater()
+    # an unknown id still raises UnknownViewError
+    with pytest.raises(UnknownViewError):
+        build_view("no-such-view")
+
+
+def test_astrometry_is_a_qt_navigation_entry(qapp):
+    from seestar_controller.qt.views import (
+        EXTRA_VIEWS,
+        QT_VIEW_IDS,
+        QT_VIEWS,
+        qt_view_by_id,
+    )
+    from seestar_controller.ui.state import VIEWS
+
+    # the pure view list is unchanged; the astrometry page is a Qt-only entry
+    assert [v.id for v in VIEWS] == [
+        "observe", "enhance", "photometry", "lightcurve", "hr-diagram", "projects"
+    ]
+    assert [(v.id, v.title) for v in EXTRA_VIEWS] == [("astrometry", "Astrometry")]
+    assert [v.id for v in QT_VIEWS] == [v.id for v in VIEWS] + ["astrometry"]
+    assert QT_VIEW_IDS[-1] == "astrometry"
+    assert qt_view_by_id("astrometry").title == "Astrometry"
+    with pytest.raises(UnknownViewError):
+        qt_view_by_id("no-such-view")
+
+
+def test_astrometry_page_placeholder_without_stack(qapp):
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+
+    page = AstrometryPage()
+    try:
+        av = page.annotated_view
+        # no project/stack: the placeholder page shows, the canvas is empty,
+        # the solve controls are disabled
+        assert av.preview_stack.currentWidget() is av.placeholder
+        assert not av.canvas.has_image()
+        assert av.png_bytes == b""
+        assert "no project" in av.placeholder.text()
+        assert not page.solve_panel.solve_button.isEnabled()
+        assert not page.solve_panel.export_button.isEnabled()
+    finally:
+        page.deleteLater()
+
+
+# --- behavior: the annotated canvas follows the open stack -------------------------
+
+
+def test_annotated_view_follows_open_stack_and_renders(qapp, project, viewer_controller, solve_controller):
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    page = AstrometryPage(
+        solve_controller=solve_controller,
+        viewer_controller=viewer_controller,
+        invoke_on_main=invoke_on_main,
+    )
+    try:
+        av = page.annotated_view
+        assert not av.canvas.has_image()
+        viewer_controller.open_stack(viewer_controller.stacks[0].frame_id)
+        assert wait_until(qapp, lambda: av.canvas.has_image())
+        assert av.png_bytes.startswith(PNG_MAGIC)
+        assert av.preview_stack.currentWidget() is av.canvas
+        # the info line carries the open stack's label (no WCS yet)
+        assert "M 31" in av.info_label.text()
+        # the page's solve controls enable for the open stack
+        assert page.solve_panel.solve_button.isEnabled()
+        assert page.solve_panel.export_button.isEnabled()
+        assert "M 31" in page.solve_panel.stack_label.text()
+        # the annotated PNG is a decodable image
+        with Image.open(io.BytesIO(av.png_bytes)) as img:
+            assert img.size[0] > 0 and img.size[1] > 0
+        # the Refresh button re-renders (worker thread, lands back on main)
+        av.refresh_button.click()
+        assert wait_until(qapp, lambda: not av.busy)
+        assert av.canvas.has_image()
+        assert av.png_bytes.startswith(PNG_MAGIC)
+    finally:
+        page.deleteLater()
+
+
+def test_page_solve_runs_on_worker_and_updates_the_wcs_overlay(
+    qapp, project, viewer_controller, solve_controller, monkeypatch
+):
+    """The page's Solve button plate-solves the open stack on a worker thread
+    (solver boundary monkeypatched — no network); the completion (toast +
+    busy clear) lands on the Qt main thread, and the annotated canvas
+    re-renders with the WCS overlay of the re-written frame (the persisted
+    solve wrote the WCS into the stored FITS header)."""
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    solve_threads: list[int] = []
+
+    def fake_solve(**kwargs) -> SolveResult:
+        solve_threads.append(threading.get_ident())
+        return SolveResult(
+            wcs=None,
+            cards=dict(CARDS),
+            solver="gaia",
+            solved_at="2026-11-20T22:05:00",
+            center_ra_deg=REQ_RA_DEG,
+            center_dec_deg=REQ_DEC_DEG,
+            n_stars=5,
+            rms_arcsec=0.4,
+            matches=(),
+            rows=(),
+        )
+
+    monkeypatch.setattr(astrometry_session, "solve_frame", fake_solve)
+
+    toasts: list[str] = []
+    toast_idents: list[int] = []
+    main_ident = threading.main_thread().ident
+
+    def show_toast(title: str) -> None:
+        toasts.append(title)
+        toast_idents.append(threading.get_ident())
+
+    page = AstrometryPage(
+        solve_controller=solve_controller,
+        viewer_controller=viewer_controller,
+        show_toast=show_toast,
+        invoke_on_main=invoke_on_main,
+    )
+    try:
+        av = page.annotated_view
+        frame_id = viewer_controller.stacks[0].frame_id
+        viewer_controller.open_stack(frame_id)
+        assert wait_until(qapp, lambda: av.canvas.has_image())
+        assert page.solve_panel.solve_button.isEnabled()
+        first_png = av.png_bytes
+
+        page.solve_panel.solve_button.click()
+        assert page.solve_panel.busy
+        assert wait_until(
+            qapp,
+            lambda: not page.solve_panel.busy
+            and solve_controller.snapshot.solved is not None,
+        )
+        # the solve ran on the worker thread, the toast landed on the main one
+        assert solve_threads and solve_threads[0] != main_ident
+        assert any("Solved" in t for t in toasts)
+        assert toast_idents == [main_ident]
+        # the WCS was persisted (and written into the stored FITS header)
+        assert load_frame_wcs(project, frame_id) is not None
+        # the annotated canvas re-rendered after the solve (new WCS overlay)
+        assert wait_until(
+            qapp,
+            lambda: av.canvas.has_image() and av.png_bytes not in (b"", first_png),
+        )
+        # the info line now carries the WCS readout
+        info = av.info_label.text()
+        assert info.startswith("WCS")
+        assert f"{REQ_RA_DEG:.4f}" in info
+        assert f"{REQ_DEC_DEG:+.4f}" in info
+        assert "gaia" in info and "5 stars" in info
+        with Image.open(io.BytesIO(av.png_bytes)) as img:
+            assert img.size[0] > 0
+    finally:
+        page.deleteLater()
+
+
+# --- worker-thread regressions ------------------------------------------------------
+
+
+class FakeSolveController:
+    """Duck-typed SolveController for the worker-thread test — records the
+    calls, serves a fixed snapshot, and writes a real PNG on export."""
+
+    def __init__(self) -> None:
+        self._listeners: list = []
+        self.project = object()  # truthy: a project is set
+        self.snapshot = SimpleNamespace(
+            project_name="fake",
+            stack_frame_id=7,
+            stack_label="fake stack",
+            solving=False,
+            solved=None,
+            last_solver=None,
+            last_center=None,
+            last_rms_arcsec=None,
+            last_n_stars=None,
+            status=None,
+            error=None,
+        )
+        self.export_calls = 0
+        self.export_thread_ident: int | None = None
+
+    def add_listener(self, listener):
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+        return listener
+
+    def remove_listener(self, listener):
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def export_annotated_png(self, path, **kwargs):
+        self.export_calls += 1
+        self.export_thread_ident = threading.get_ident()
+        time.sleep(0.05)  # simulate the annotated render
+        Image.new("RGB", (16, 16), (10, 20, 30)).save(path, format="PNG")
+        return SimpleNamespace(error=None)
+
+
+def test_annotated_view_render_runs_on_worker_and_lands_on_main(qapp):
+    """Worker-thread regression: the annotated render runs the controller's
+    export on a daemon worker thread and the pixmap update is marshalled
+    onto the Qt main thread through
+    ``QTimer.singleShot(0, QApplication.instance(), cb)``."""
+    from seestar_controller.qt.astrometry_view import AnnotatedImageView
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    fake = FakeSolveController()
+    main_ident = threading.main_thread().ident
+    view = AnnotatedImageView(fake, invoke_on_main=invoke_on_main)  # ty: ignore[invalid-argument-type]
+    try:
+        assert wait_until(qapp, lambda: view.canvas.has_image())
+        assert fake.export_calls >= 1
+        # the export ran on the worker thread
+        assert fake.export_thread_ident is not None
+        assert fake.export_thread_ident != main_ident
+        assert view.png_bytes.startswith(PNG_MAGIC)
+        # the completion landed on the main thread: spy on _on_render_done
+        idents: list[int] = []
+        original = view._on_render_done
+
+        def spy(png, error):
+            idents.append(threading.get_ident())
+            return original(png, error)
+
+        view._on_render_done = spy
+        view.refresh_annotated()
+        assert wait_until(qapp, lambda: len(idents) >= 1 and not view.busy)
+        assert idents == [main_ident]
+        assert view.canvas.has_image()
+    finally:
+        view.deleteLater()
+
+
+def test_invoke_on_main_from_worker_thread_lands_on_main_thread(qapp):
+    """Review blocker regression (ticket-05 module): the module-level
+    ``invoke_on_main`` re-exported by ``qt.astrometry_view`` must pass a
+    context object to ``QTimer.singleShot`` — a context-less zero-timer
+    created in a worker thread (which has no event loop) never fires."""
+    from seestar_controller.qt.astrometry_view import (
+        invoke_on_main as astrometry_invoke,
+    )
+
+    main_ident = threading.main_thread().ident
+    landed: list[int] = []
+
+    def callback() -> None:
+        landed.append(threading.get_ident())
+
+    worker = threading.Thread(
+        target=lambda: astrometry_invoke(callback)
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive(), "worker thread stuck"
+    deadline = time.monotonic() + 5.0
+    while not landed and time.monotonic() < deadline:
+        qapp.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        time.sleep(0.01)
+    assert landed == [main_ident], (
+        "qt.astrometry_view.invoke_on_main did not deliver the callback on "
+        f"the main thread (got {landed!r})"
+    )

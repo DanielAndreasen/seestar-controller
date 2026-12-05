@@ -26,8 +26,18 @@ cross-match / solve controllers passed in via :func:`build_view`). The
 stars" tab with the star picker + catalog-comps panel and the "Run
 photometry" tab with the results panel, driven by the shared pure
 viewer / pick / suggest / run controllers passed in via :func:`build_view`).
-The other pages are placeholder pages until their follow-up migration
-tickets port them (lightcurve, H-R diagram, projects).
+The **Astrometry** page is ported too (pyside6-migration ticket 05 —
+:class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the solve
+controls (the ticket-03 solve panel) + the annotated-image canvas with the
+WCS overlay, driven by the shared pure solve / viewer controllers passed in
+via :func:`build_view`). The other pages are placeholder pages until their
+follow-up migration tickets port them (lightcurve, H-R diagram, projects).
+
+The Qt shell's navigation entries are :data:`QT_VIEWS` — the pure-layer
+:data:`~seestar_controller.ui.state.VIEWS` plus the Qt-only
+:data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer view id
+yet); :func:`qt_view_by_id` validates against them and raises
+:class:`~seestar_controller.ui.state.UnknownViewError` for anything else.
 
 :func:`build_view` is the factory the app window uses — the Qt counterpart
 of ``seestar_controller.ui.views.build_view``.
@@ -49,8 +59,15 @@ from seestar_controller.observing.queue_controller import PlanQueueController
 from seestar_controller.photometry.picking import PickController
 from seestar_controller.photometry.run import RunController
 from seestar_controller.photometry.suggest import SuggestionController
-from seestar_controller.ui.state import AppState, UnknownViewError, view_by_id
+from seestar_controller.ui.state import (
+    VIEWS,
+    AppState,
+    UnknownViewError,
+    View,
+    view_by_id,
+)
 
+from .astrometry_view import AstrometryPage
 from .enhance_view import EnhancePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
@@ -58,6 +75,36 @@ from .photometry_view import PhotometryPage
 #: Minimum content height of a page (pixels) — pages scroll instead of
 #: demanding their full natural height.
 PAGE_MIN_CONTENT_HEIGHT = 200
+
+#: Qt-shell navigation entries beyond the pure-layer
+#: :data:`~seestar_controller.ui.state.VIEWS` — pages that have no pure-layer
+#: view id yet (the pure view list is unchanged; these ids are valid for
+#: :func:`build_view` / the window's sidebar but not for
+#: :meth:`~seestar_controller.ui.state.AppState.select_view`, which keeps
+#: tracking the pure views only). pyside6-migration ticket 05: the
+#: standalone astrometry page.
+EXTRA_VIEWS: tuple[View, ...] = (
+    View("astrometry", "Astrometry"),
+)
+
+#: The Qt shell's navigation entries, in sidebar order: the pure-layer views
+#: plus :data:`EXTRA_VIEWS`.
+QT_VIEWS: tuple[View, ...] = VIEWS + EXTRA_VIEWS
+
+#: The Qt shell's view ids, in sidebar order.
+QT_VIEW_IDS: tuple[str, ...] = tuple(view.id for view in QT_VIEWS)
+
+
+def qt_view_by_id(view_id: Any) -> View:
+    """Look up a Qt-shell :class:`View` by id (the pure-layer views plus
+    :data:`EXTRA_VIEWS`); raises
+    :class:`~seestar_controller.ui.state.UnknownViewError`."""
+    for view in QT_VIEWS:
+        if view.id == view_id:
+            return view
+    raise UnknownViewError(
+        f"unknown view {view_id!r} — valid views are {', '.join(QT_VIEW_IDS)}"
+    )
 
 
 class PlaceholderView(QWidget):
@@ -117,6 +164,16 @@ class QtPhotometryPage(PhotometryPage):
         super().__init__(**kwargs)
 
 
+class QtAstrometryPage(AstrometryPage):
+    """The Astrometry page: the ported solve controls + annotated-image
+    canvas (the Qt-shell view id ``"astrometry"`` is
+    :attr:`AstrometryPage.view_id`), so the window can treat every page
+    uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -137,7 +194,8 @@ def build_view(
     """Construct the widget for ``view_id``.
 
     Raises :class:`~seestar_controller.ui.state.UnknownViewError` for an id
-    not in the pure-layer view list. ``queue_controller`` /
+    neither in the pure-layer view list nor in :data:`EXTRA_VIEWS` (see
+    :func:`qt_view_by_id`). ``queue_controller`` /
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``
@@ -149,7 +207,11 @@ def build_view(
     ``suggest_controller`` / ``run_controller`` are forwarded to the
     Photometry page (pyside6-migration ticket 04 — fresh controllers are
     created when omitted, following the page's own viewer controller, so the
-    page also constructs standalone); ``invoke_on_main`` is bound to the
+    page also constructs standalone); ``viewer_controller`` /
+    ``solve_controller`` / ``show_toast`` are forwarded to the Astrometry
+    page (pyside6-migration ticket 05 — a fresh solve controller following a
+    fresh viewer controller is created when omitted, so the page also
+    constructs standalone); ``invoke_on_main`` is bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
@@ -163,7 +225,7 @@ def build_view(
     rooted in a tmp dir) to keep even the path resolution out of the real
     config dir.
     """
-    view_by_id(view_id)  # raises UnknownViewError for an unknown id
+    qt_view_by_id(view_id)  # raises UnknownViewError for an unknown id
     if view_id == "observe":
         kwargs: dict[str, Any] = {}
         if queue_controller is not None:
@@ -214,4 +276,15 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtPhotometryPage(**kwargs)
+    if view_id == "astrometry":
+        kwargs = {}
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if solve_controller is not None:
+            kwargs["solve_controller"] = solve_controller
+        if show_toast is not None:
+            kwargs["show_toast"] = show_toast
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtAstrometryPage(**kwargs)
     return PlaceholderView(view_id)

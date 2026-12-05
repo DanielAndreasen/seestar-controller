@@ -33,7 +33,11 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   04: the ported Photometry page — the star picker with the catalog-comps
   panel and the results panel with the per-frame table + the matplotlib
   mag-vs-jd scatter — driven by the pure :mod:`seestar_controller.photometry`
-  controllers). These modules import
+  controllers), and :mod:`.astrometry_view` (pyside6-migration ticket 05:
+  the standalone Astrometry page — the ticket-03 solve panel plus the
+  annotated-image canvas with the WCS overlay — driven by the pure
+  :mod:`seestar_controller.astrometry` solve controller following the shared
+  viewer controller). These modules import
   ``PySide6`` at module top — they are re-exported here **lazily** (PEP 562
   ``__getattr__``), so ``import seestar_controller.qt`` never imports Qt and
   the CLI works without the ``gui`` extra.
@@ -60,6 +64,8 @@ _WIDGET_EXPORTS = {
     "apply_dark_theme": "app",
     "main": "app",
     "run": "app",
+    "AnnotatedImageView": "astrometry_view",
+    "AstrometryPage": "astrometry_view",
     "ConnectionPanel": "connection_panel",
     "EnhanceEditor": "enhance_view",
     "EnhancePage": "enhance_view",
@@ -94,6 +100,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "AnnotatedImageView",
+    "AstrometryPage",
     "ConnectionPanel",
     "EnhanceEditor",
     "EnhancePage",
