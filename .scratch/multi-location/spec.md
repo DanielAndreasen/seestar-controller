@@ -1,6 +1,6 @@
 # Spec: multi-location
 
-Status: open (ticket 01: ready-for-agent)
+Status: implemented in dc83454 (merged to master)
 
 ## Problem Statement
 
