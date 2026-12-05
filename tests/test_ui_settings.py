@@ -567,7 +567,7 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in ui.__all__
         assert hasattr(ui, name), name
-    assert "SettingsDialog" in ui.__all__ and "SettingsDialog" in ui._WIDGET_EXPORTS
+    assert "SettingsDialog" not in ui.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert ui.SettingsController is SettingsController
     assert ui.validate_settings is validate_settings
     assert ui.flag_settings is flag_settings
@@ -581,8 +581,7 @@ def test_pure_ui_modules_import_no_gi_and_widget_layer_stays_lazy():
         "import seestar_controller.ui.state;"
         "import seestar_controller.ui.settings;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
-        "assert 'seestar_controller.ui.app' not in sys.modules, 'app imported eagerly';"
-        "assert 'seestar_controller.ui.views' not in sys.modules, 'views imported eagerly';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.ui.settings_dialog' not in sys.modules, "
         "'settings_dialog imported eagerly';"
         "print('clean')"

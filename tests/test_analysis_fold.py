@@ -582,31 +582,26 @@ def test_fold_module_imports_no_gi_no_link_no_ui_no_photometry_no_enhance_and_wi
     assert "clean" in result.stdout
 
 
-def test_fold_source_is_pure_and_period_view_is_a_widget_module_lazy_exported():
+def test_fold_source_is_pure_and_the_package_is_toolkit_free_since_ticket_11():
+    # pyside6-migration ticket 11 deleted the GTK widget modules
+    # (lightcurve_view / period_view): the package is now PURE ONLY
     modules = {path.stem for path in ANALYSIS_PACKAGE_DIR.glob("*.py")}
     assert modules == {
         "__init__", "lightcurve", "periodogram", "fold", "export",
-        "lightcurve_view", "period_view",
     }
     forbidden = re.compile(
-        r"^\s*(import|from)\s+(gi\b|seestar_controller\.(gi|ui|link|photometry|enhance)\b)",
+        r"^\s*(import|from)\s+(gi\b|PySide6\b|seestar_controller\.(gi|ui|link|photometry|enhance)\b)",
         re.MULTILINE,
     )
-    source = (ANALYSIS_PACKAGE_DIR / "fold.py").read_text(encoding="utf-8")
-    assert not forbidden.search(source), "fold.py imports a forbidden module"
-    assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), "fold.py imports gi"
-    # the widget module imports gi at module top, before from gi.repository
-    lines = (ANALYSIS_PACKAGE_DIR / "period_view.py").read_text(encoding="utf-8").splitlines()
-    gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-    assert gi_lines, "period_view.py has no 'import gi' at module top"
-    repo_line = next(
-        i for i, line in enumerate(lines) if line.startswith("from gi.repository")
-    )
-    assert gi_lines[0] < repo_line, "'import gi' must come before 'from gi.repository'"
-    assert analysis._WIDGET_EXPORTS == {
-        "LightcurveView": "lightcurve_view",
-        "PeriodView": "period_view",
-    }
+    for name in modules:
+        source = (ANALYSIS_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
+        assert not forbidden.search(source), f"{name}.py imports a forbidden module"
+        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
+            f"{name}.py imports gi"
+        )
+    # no lazy widget exports anymore (the Qt ports live in seestar_controller.qt)
+    assert not hasattr(analysis, "_WIDGET_EXPORTS")
+    assert "PeriodView" not in analysis.__all__
     assert fold_module.PeriodController is PeriodController
 
 
@@ -630,7 +625,7 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in analysis.__all__, name
         assert hasattr(analysis, name), name
-    assert "PeriodView" in analysis.__all__  # lazy widget export
+    assert "PeriodView" not in analysis.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert analysis.PeriodController is PeriodController
     assert analysis.fold_points is fold_points
     assert analysis.phase_of is phase_of

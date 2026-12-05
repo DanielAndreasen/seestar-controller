@@ -1,13 +1,14 @@
-"""Pure visibility-planner tests — no gi, no network (visibility-planner 01 + 02).
+"""Pure visibility-planner tests — no gi, no PySide6, no network (planner 01 + 02).
 
 Covers the pure core of ``seestar_controller.visibility``:
 
 - the package boundary: a subprocess test asserting that importing the
   package (and computing a full night with it, incl. the ticket-02 timeline
-  model + Agg PNG render) does NOT import ``gi`` and never touches the
-  network (sockets are blocked in the subprocess), plus a source-scan audit
-  of the package modules (pure modules stay gi-free; the widget module
-  ``timeline_view`` has ``import gi`` at module top and is lazy-exported);
+  model + Agg PNG render) does NOT import ``gi`` or ``PySide6`` and never
+  touches the network (sockets are blocked in the subprocess), plus a
+  source-scan audit of the package modules (since pyside6-migration ticket
+  11 the GTK widget module ``timeline_view`` is deleted — the package is pure
+  only and the Qt view lives in ``seestar_controller.qt``);
 - :class:`~seestar_controller.visibility.Site` — validation, the astropy
   ``EarthLocation`` / tzinfo / local-time helpers, and the settings bridge
   :meth:`~...Site.from_settings` (key names asserted against
@@ -74,11 +75,11 @@ from seestar_controller.visibility import (
 #: Directory of the visibility package (source-scan audit).
 VISIBILITY_PACKAGE_DIR = Path(visibility.__file__).resolve().parent
 
-#: The PURE visibility modules — no ``gi``, no subprocess (subprocess-enforced).
+#: The PURE visibility modules — no ``gi``/``PySide6``, no subprocess
+#: (subprocess-enforced). Since pyside6-migration ticket 11 there is no
+#: widget module left in this package (the GTK ``timeline_view`` was
+#: deleted; the Qt ``VisibilityView`` lives in ``seestar_controller.qt``).
 PURE_VISIBILITY_MODULES = ("__init__", "site", "planner", "timeline", "render")
-
-#: The WIDGET visibility modules — ``import gi`` at module top, lazy export.
-WIDGET_VISIBILITY_MODULES = ("timeline_view",)
 
 #: The fixed test site: Munich (48.1373 N, 11.5755 E, 520 m, Europe/Berlin).
 MUNICH = Site(latitude_deg=48.1373, longitude_deg=11.5755, elevation_m=520.0, timezone="Europe/Berlin")
@@ -144,11 +145,9 @@ import seestar_controller.visibility.timeline
 import seestar_controller.visibility.render
 
 assert "gi" not in sys.modules, "GTK imported"
+assert "PySide6" not in sys.modules, "Qt imported"
 assert "seestar_controller.link" not in sys.modules, "link imported"
 assert "seestar_controller.ui" not in sys.modules, "ui imported"
-assert "seestar_controller.visibility.timeline_view" not in sys.modules, (
-    "widget module imported eagerly"
-)
 
 from seestar_controller.catalog.coords import J2000Coord
 
@@ -180,13 +179,18 @@ print("clean")
     assert "clean" in result.stdout
 
 
-def test_every_visibility_module_is_pure_or_widget_and_the_public_api_is_exported():
+def test_every_visibility_module_is_pure_and_the_public_api_is_exported():
+    # ticket 11 removed the GTK widget module timeline_view: the package is
+    # now PURE ONLY — exactly the pure modules, no gi/PySide6 import anywhere
     modules = {path.stem for path in VISIBILITY_PACKAGE_DIR.glob("*.py")}
-    assert modules == {"__init__", *PURE_VISIBILITY_MODULES, *WIDGET_VISIBILITY_MODULES}
+    assert modules == {"__init__", *PURE_VISIBILITY_MODULES}
     for name in PURE_VISIBILITY_MODULES:
         source = (VISIBILITY_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"visibility module {name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"visibility module {name} imports PySide6"
         )
         assert not re.search(
             r"^\s*(import subprocess|from subprocess)\b", source, re.MULTILINE
@@ -200,21 +204,12 @@ def test_every_visibility_module_is_pure_or_widget_and_the_public_api_is_exporte
             assert top in ("catalog", "visibility"), (
                 f"visibility module {name} imports seestar_controller.{top}"
             )
-    for name in WIDGET_VISIBILITY_MODULES:
-        lines = (VISIBILITY_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8").splitlines()
-        gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-        assert gi_lines, f"widget module {name} has no 'import gi' at module top"
-        repo_line = next(
-            i for i, line in enumerate(lines) if line.startswith("from gi.repository")
-        )
-        assert gi_lines[0] < repo_line, (
-            f"widget module {name}: 'import gi' must come before 'from gi.repository'"
-        )
-    assert visibility._WIDGET_EXPORTS == {"VisibilityView": "timeline_view"}
-    assert set(visibility._WIDGET_EXPORTS.values()) == set(WIDGET_VISIBILITY_MODULES)
+    # no lazy widget exports anymore (the Qt VisibilityView lives in
+    # seestar_controller.qt.visibility_view)
+    assert not hasattr(visibility, "_WIDGET_EXPORTS")
+    assert "VisibilityView" not in visibility.__all__
     for name in visibility.__all__:
         assert hasattr(visibility, name), name
-    assert "VisibilityView" in visibility.__all__
 
 
 # --- Site ----------------------------------------------------------------------------------

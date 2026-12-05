@@ -7,7 +7,6 @@ test runs a subprocess asserting that importing ``seestar_controller.ui``
 is lazy).
 """
 
-import importlib.util
 import json
 import os
 import subprocess
@@ -731,13 +730,11 @@ def test_error_hierarchy():
 
 
 def test_public_api_is_exported_from_package():
-    # pure-layer names are eagerly available (no gi involved) ...
+    # the package is PURE ONLY since pyside6-migration ticket 11 removed the
+    # GTK widget layer: every __all__ name is eagerly available, no toolkit
     for name in ui.__all__:
-        if name not in ui._WIDGET_EXPORTS:
-            assert hasattr(ui, name), name
-    # ... widget-layer names are listed but resolved lazily (they import gi)
-    for name in ui._WIDGET_EXPORTS:
-        assert name in ui.__all__
+        assert hasattr(ui, name), name
+    assert not hasattr(ui, "_WIDGET_EXPORTS")
     assert callable(ui.load_state)
     assert callable(ui.resolve_settings_path)
     assert callable(ui.view_by_id)
@@ -755,8 +752,7 @@ def test_ui_package_imports_no_gi_and_widget_layer_stays_lazy():
         "import seestar_controller.ui;"
         "import seestar_controller.ui.state;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
-        "assert 'seestar_controller.ui.app' not in sys.modules, 'app imported eagerly';"
-        "assert 'seestar_controller.ui.views' not in sys.modules, 'views imported eagerly';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "print('clean')"
     )
     result = subprocess.run(
@@ -766,22 +762,20 @@ def test_ui_package_imports_no_gi_and_widget_layer_stays_lazy():
     assert "clean" in result.stdout
 
 
-# --- CLI gui-gtk subcommand without GTK -------------------------------------------------
+# --- CLI gui-gtk subcommand is gone ---------------------------------------------------
 #
-# (`gui` itself is the PySide6 shell now — pyside6-migration — and its
-# no-PySide6 error path is covered by tests/test_cli_gui_pyside6.py.)
+# (`gui` itself is the PySide6 shell — pyside6-migration — and its
+# no-PySide6 error path is covered by tests/test_cli_gui_pyside6.py. The
+# legacy `gui-gtk` subcommand was removed together with the GTK widget layer
+# in pyside6-migration ticket 11.)
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("gi") is not None,
-    reason="gi is installed here — running `gui-gtk` would launch the real app",
-)
-def test_cli_gui_gtk_without_gtk_fails_cleanly(capsys):
+def test_cli_gui_gtk_subcommand_was_removed(capsys):
     from seestar_controller import cli
 
-    rc = cli.main(["gui-gtk"])
-    assert rc == 1
+    with pytest.raises(SystemExit) as excinfo:
+        cli.main(["gui-gtk"])
+    assert excinfo.value.code == 2  # argparse: invalid choice
     err = capsys.readouterr().err
-    assert "python3-gi" in err
-    assert "gir1.2-gtk-4.0" in err
-    assert "gir1.2-adw-1" in err
+    assert "gui-gtk" in err
+    assert "gui" in err  # the remaining `gui` command is still listed

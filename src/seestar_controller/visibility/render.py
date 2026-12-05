@@ -20,8 +20,8 @@ What lives here:
   (deterministic palette, legend with the entry names), and the **moon track**
   as a dashed grey curve annotated with its illuminated fraction at culmination.
 
-The GTK widget (:mod:`.timeline_view`) renders the model through this function
-and wraps the PNG in a PIL image -> :class:`Gdk.Texture` (the same
+The GTK widget (:mod:`seestar_controller.qt`) renders the model through this function
+and wraps the PNG in a PIL image -> :class:`PySide6.QtGui.QPixmap` (the same
 PNG -> PIL -> texture path as the image-enhance viewer); the PNG bytes are
 also what the **Export PNG** button writes to disk.
 """

@@ -33,25 +33,12 @@ no GTK, see docs/wiki/assumptions.md):
   (stdlib + link + store + ui.connection / ui.notifications +
   :mod:`.queue`), so they are re-exported here **lazily** (PEP 562) —
   importing this package alone never pulls the link into ``sys.modules``.
-- **Widget layer** — :mod:`.queue_editor` (:class:`~.queue_editor.QueueEditor`,
-  the Gtk.ListBox editor with per-row reorder/remove/duplicate buttons and the
-  add-by-name / add-by-RA-Dec area), :mod:`.observe_view`
-  (:class:`~.observe_view.ObserveView`, the two-pane Observe view: queue
-  editor + night controls on the left, live preview + progress on the right),
-  :mod:`.session_log_dialog` (:class:`~.session_log_dialog.SessionLogDialog`,
-  the per-session event log + stored frames dialog opened from the Observe
-  view — ticket 04), :mod:`.stale_session_dialog`
-  (:class:`~.stale_session_dialog.StaleSessionDialog`, the resume /
-  close-and-start-new offer shown when Start night hits a stale open session —
-  ticket 05), and :mod:`.report_panel` (:class:`~.report_panel.SessionReportPanel`,
-  the per-session "Generate report" / "Export PDF" actions + saved-reports
-  list embedded in the session log dialog — session-report ticket 03). All
-  import ``gi`` at module top and are re-exported here
-  **lazily** (PEP 562 ``__getattr__``), so ``import seestar_controller.observing``
-  never imports ``gi``.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` (see the README).
+- **Widget layer** — the PySide6 ports (``QueueEditor``, ``ObserveView``,
+  ``SessionLogDialog``, ``StaleSessionDialog``, ``SessionReportPanel``) live
+  in :mod:`seestar_controller.qt` (pyside6 tickets 01/10); the old GTK
+  widget modules were removed in ticket 11, so
+  ``import seestar_controller.observing`` never imports ``gi`` or
+  ``PySide6``.
 """
 
 from .queue import (
@@ -86,16 +73,6 @@ from .queue import (
     resolve_names,
 )
 from .queue_controller import PlanQueueController
-
-#: Widget-layer names re-exported lazily (importing the modules pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "ObserveView": "observe_view",
-    "QueueEditor": "queue_editor",
-    "SessionLogDialog": "session_log_dialog",
-    "SessionReportPanel": "report_panel",
-    "StaleSessionDialog": "stale_session_dialog",
-}
 
 #: Executor-layer names re-exported lazily from :mod:`.executor`,
 #: :mod:`.observe_controller` and :mod:`.capture` (importing them pulls in the
@@ -159,11 +136,6 @@ _EXECUTOR_EXPORTS = {
 
 
 def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
     if name in _EXECUTOR_EXPORTS:
         from importlib import import_module
 
@@ -231,15 +203,12 @@ __all__ = [
     "NightExecutor",
     "ObserveController",
     "ObserveStateError",
-    # widget layer (lazy, imports gi):
-    "ObserveView",
     "ObserveViewListener",
     "ObserveViewState",
     "PlanQueue",
     "PlanQueueController",
     "PreviewFrameListener",
     "PreviewStreamFactory",
-    "QueueEditor",
     "QueueEntry",
     "QueueError",
     "QueueEvent",
@@ -247,9 +216,6 @@ __all__ = [
     "ResolutionReport",
     "SessionCapture",
     "SessionLog",
-    "SessionLogDialog",
-    "SessionReportPanel",
-    "StaleSessionDialog",
     "StaleSessionError",
     "classify_executor_event",
     "default_capture_factory",

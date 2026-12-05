@@ -37,7 +37,7 @@ Covers the pure layer of ``seestar_controller.enhance``:
   the widget layer stays lazy) + a source-scan audit mirroring
   tests/test_observing_queue.py.
 
-The widget tests live in tests/test_enhance_widgets.py and skip without ``gi``.
+The widget tests live in tests/test_qt_enhance_widgets.py and skip without ``PySide6`` (GTK widget modules removed in ticket 11).
 """
 
 import dataclasses
@@ -97,8 +97,9 @@ PURE_ENHANCE_MODULES = (
     "persistence",
 )
 
-#: The widget enhance modules — ``gi`` at module top, lazy-exported via PEP 562.
-WIDGET_ENHANCE_MODULES = ("viewer", "enhance_view")
+#: Since pyside6-migration ticket 11 there are NO widget modules left in this
+#: package (the GTK viewer / enhance_view were deleted; the Qt ports live in
+#: seestar_controller.qt).
 
 
 T0 = datetime(2026, 11, 20, 22, 0, 0, tzinfo=UTC)
@@ -759,25 +760,21 @@ def test_pure_enhance_modules_import_no_gi_no_link_no_ui_and_widget_stays_lazy()
     assert "clean" in result.stdout
 
 
-def test_every_enhance_module_is_pure_or_widget_and_lazy_exported():
+def test_every_enhance_module_is_pure_and_toolkit_free_since_ticket_11():
+    # pyside6-migration ticket 11 deleted the GTK widget modules
+    # (enhance_view / viewer): the package is now PURE ONLY
     modules = {path.stem for path in ENHANCE_PACKAGE_DIR.glob("*.py")}
-    assert modules == set(PURE_ENHANCE_MODULES) | set(WIDGET_ENHANCE_MODULES)
+    assert modules == set(PURE_ENHANCE_MODULES)
     for name in PURE_ENHANCE_MODULES:
         source = (ENHANCE_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"pure module {name} imports gi"
         )
-    for name in WIDGET_ENHANCE_MODULES:
-        lines = (ENHANCE_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8").splitlines()
-        gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-        assert gi_lines, f"widget module {name} has no 'import gi' at module top"
-        repo_line = next(
-            i for i, line in enumerate(lines) if line.startswith("from gi.repository")
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"pure module {name} imports PySide6"
         )
-        assert gi_lines[0] < repo_line, (
-            f"widget module {name}: 'import gi' must come before 'from gi.repository'"
-        )
-    assert set(enhance._WIDGET_EXPORTS.values()) == set(WIDGET_ENHANCE_MODULES)
+    # no lazy widget exports anymore (the Qt ports live in seestar_controller.qt)
+    assert not hasattr(enhance, "_WIDGET_EXPORTS")
 
 
 def test_public_api_is_exported_from_package():
@@ -807,8 +804,9 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in enhance.__all__, name
         assert hasattr(enhance, name), name
-    assert "ImageViewer" in enhance.__all__ and "ImageViewer" in enhance._WIDGET_EXPORTS
-    assert "EnhanceEditor" in enhance.__all__ and "EnhanceEditor" in enhance._WIDGET_EXPORTS
+    # GTK widget names removed in ticket 11 (Qt ports live in seestar_controller.qt)
+    assert "ImageViewer" not in enhance.__all__
+    assert "EnhanceEditor" not in enhance.__all__
     assert enhance.load_fits is fits_io.load_fits
     assert enhance.tonemap is render.tonemap
     assert enhance.ViewerController is viewer_controller.ViewerController

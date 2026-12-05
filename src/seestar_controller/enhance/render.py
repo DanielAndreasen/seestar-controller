@@ -4,7 +4,7 @@
 This is a PURE module: **no ``gi`` import** (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary) —
 :mod:`numpy` + :mod:`PIL` only, fully unit-testable headless. The widget layer
-(:mod:`.viewer`) imports ``gi`` at module top and is never imported by this
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by this
 module or eagerly by the package ``__init__``.
 
 What lives here:

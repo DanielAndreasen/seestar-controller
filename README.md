@@ -4,8 +4,8 @@
 
 Desktop controller for the Seestar S50 ("the Scope") over the home LAN —
 capture, photometry, astrometry, and analysis in one app, with a headless
-CLI and an optional PySide6 (Qt) GUI (the legacy GTK4 shell is being phased
-out — see `.scratch/pyside6-migration/`).
+CLI and an optional PySide6 (Qt) GUI (the legacy GTK4 shell was removed in
+the pyside6-migration — see `.scratch/pyside6-migration/`).
 
 Vocabulary lives in `GLOSSARY.md`; decisions and assumptions in `docs/wiki/`;
 work is organised as specs + tickets under `.scratch/`.
@@ -45,7 +45,7 @@ Also runnable as `uv run python -m seestar_controller ...`.
 | Diagrams | `hr_diagram` | HR diagram with isochrone fitting |
 | Planning | `visibility` | target visibility timelines, site config |
 | Reports | `report` | HTML/PDF session reports with plots |
-| GUI | `qt` (+ legacy `ui`) | PySide6 desktop app (see below); GTK4 shell until the migration completes |
+| GUI | `qt` + pure `ui` controllers | PySide6 desktop app (see below); the pure `ui` modules are toolkit-free controllers |
 
 ## GUI
 
@@ -68,21 +68,21 @@ libxcb-cursor0`, Fedora: `xcb-util-cursor`), plus `libGL`/`libxkbcommon` if
 Qt complains. On Wayland, `QT_QPA_PLATFORM=wayland uv run seestar-controller
 gui` skips xcb entirely.
 
-The legacy GTK4/libadwaita shell (`ui` package, PyGObject) is still in the
-tree while the remaining views are ported one by one; launch it with
-`uv run seestar-controller gui-gtk`. PyGObject has no cp314 wheel on PyPI,
-so that path needs a system gi (see `docs/wiki/dependency-upgrade.md`,
-issue-06 entry) and is removed once the migration completes.
+The legacy GTK4/libadwaita shell (PyGObject/`gi`) was removed in the final
+pyside6-migration ticket — `seestar-controller gui` (the PySide6 app) is the
+only GUI entry point now; there is no `gui-gtk` subcommand anymore.
 
 The package keeps a strict two-layer split: pure-Python modules (`ui.state`,
-`ui.settings`, `ui.connection`, `ui.notifications`, `link`, `store`, the
-pure parts of `observing`, `visibility`, …) never import a GUI toolkit —
-neither `gi` nor `PySide6` — and are fully unit-testable headless; widget
-modules (`qt/`, the GTK `ui.app` / `ui.views` / `*_view.py` files) import
-the toolkit at module top and are re-exported lazily from their package
-`__init__` (PEP 562), so importing the package never pulls in the toolkit
-and the CLI works without the `gui` extra. A subprocess test enforces the
-boundary (`tests/test_pyside6_boundary.py`).
+`ui.settings`, `ui.connection`, `ui.notifications`, `ui.recent`,
+`ui.project_controller`, `ui.mode`, `link`, `store`, the pure parts of
+`observing`, `visibility`, …) never import a GUI toolkit — neither `gi`
+nor `PySide6` — and are fully unit-testable headless; the widget modules
+(under `qt/` only) import `PySide6` at module top and are re-exported lazily
+from the `seestar_controller.qt` package `__init__` (PEP 562), so importing
+a pure package never pulls in the toolkit and the CLI works without the
+`gui` extra. A subprocess test enforces the boundary, including that no
+`gi` import remains anywhere in `src/`
+(`tests/test_pyside6_boundary.py`).
 
 ## Testing
 
@@ -93,12 +93,12 @@ uv run pytest -q -n auto -m "not slow"    # fast loop (skips slow integration te
 
 Widget tests need no display: the PySide6 widget tests
 (`tests/test_qt_*_widgets.py`) run on the offscreen QPA platform —
-`QT_QPA_PLATFORM=offscreen` is set in `tests/conftest.py` — and the legacy
-GTK ones under `xvfb-run -a uv run pytest` on a desktop. All of them guard
-with `pytest.importorskip(...)` (`"PySide6"` / `"gi"`) and skip when the
-toolkit or a display is unavailable, so headless CI without the `gui` extra
-skips them cleanly. Rule for future ui code: pure modules never import
-`gi` **or** `PySide6`; widget modules do, lazily exported from the package.
+`QT_QPA_PLATFORM=offscreen` is set in `tests/conftest.py`. They guard with
+`pytest.importorskip("PySide6")` and skip when the toolkit is unavailable,
+so headless CI without the `gui` extra skips them cleanly. Rule for future
+ui code: pure modules never import `gi` **or** `PySide6` (there is no `gi`
+left in the tree at all); widget modules live under `qt/` and import
+`PySide6`, lazily exported from the `qt` package.
 Controller tests build app-level controllers headless via the `ui_harness`
 fixture in `tests/conftest.py` (fakes only — no network, no toolkit).
 

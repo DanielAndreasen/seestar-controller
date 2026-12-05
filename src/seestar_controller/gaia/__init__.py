@@ -70,9 +70,9 @@ Issue 03 adds the overlay layer:
   open stack) that runs the pipeline with the configurable match radius +
   G limit (cache-first re-query on change), persists the table, and renders
   the annotated overlay;
-- :mod:`.overlay_view` — the WIDGET layer (imports ``gi`` at module top,
-  re-exported lazily below): :class:`~.overlay_view.CrossmatchOverlayView`,
-  the cross-match panel of the image viewer.
+- **Widget layer** — ``CrossmatchOverlayView``, the cross-match panel of the
+  image viewer, lives in :mod:`seestar_controller.qt` (PySide6, pyside6
+  ticket 08); the old GTK :mod:`.overlay_view` was removed in ticket 11.
 """
 
 from .detect import (
@@ -153,24 +153,6 @@ from .query import (
     query_gaia_cached,
 )
 
-#: Widget-layer exports, re-exported LAZILY (PEP 562): the widget modules
-#: import ``gi`` at module top, so they must never be imported eagerly here —
-#: only the attribute lookup triggers the import (and needs GTK, see
-#: docs/wiki/assumptions.md).
-_WIDGET_EXPORTS = {
-    "CrossmatchOverlayView": "overlay_view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ARCSEC_PER_DEG",
     "CACHE_DIR_ENV_VAR",
@@ -209,7 +191,6 @@ __all__ = [
     "VIZIER_TAP_SYNC_URL",
     "CrossmatchController",
     "CrossmatchListener",
-    "CrossmatchOverlayView",
     "CrossmatchRow",
     "CrossmatchSnapshot",
     "DetectedSource",

@@ -5,7 +5,7 @@ Pure Python: **no ``gi`` import** (a subprocess test enforces the boundary) —
 stdlib + numpy + PIL + :mod:`seestar_controller.store` only; the heavy
 :mod:`astropy.io.fits` import is lazy inside :func:`_read_frame_data`, the
 same pattern as :mod:`seestar_controller.variable_scan.scan`. The widget
-layer (:mod:`.view`) imports ``gi`` at module top and calls into this module.
+layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and calls into this module.
 
 What lives here:
 

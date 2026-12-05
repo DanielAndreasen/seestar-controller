@@ -106,13 +106,13 @@ def transport(mock_scope, keypair):
 #
 # The ui package's pure layer (state / settings / connection / notifications)
 # is fully testable without a display or GTK (docs/wiki/assumptions.md — the
-# sandbox has no gi). The helpers below build the app-level controllers exactly
+# sandbox has no GUI toolkit). The helpers below build the app-level controllers exactly
 # like SeestarApplication does, but with a FakeDevice — no network, no gi — so
 # view tickets can drive controller logic headless (see tests/test_ui_harness.py).
 
 
 class FakeDevice:
-    """Duck-typed stand-in for the link Device facade — no network, no gi.
+    """Duck-typed stand-in for the link Device facade — no network, no toolkit.
 
     Matches the facade's event-handler shape (``add_event_handler(name,
     handler)`` / ``remove_event_handler(name, handler)``); :meth:`emit`
@@ -147,7 +147,7 @@ class FakeDevice:
 
 @pytest.fixture()
 def ui_harness(tmp_path):
-    """The app-level pure ui controllers with fakes — headless, no network, no gi.
+    """The app-level pure ui controllers with fakes — headless, no network, no toolkit.
 
     Mirrors what ``SeestarApplication`` owns: an :class:`AppState` (settings
     file inside ``tmp_path``), the ``SettingsController``, the

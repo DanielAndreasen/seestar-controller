@@ -3,7 +3,7 @@
 
 Pure Python: **no ``gi`` import** (a subprocess test enforces the boundary) —
 stdlib + PIL (via :mod:`.render`) + :mod:`seestar_controller.store` + the
-sibling pure modules only. The widget layer (:mod:`.view`) imports ``gi`` at
+sibling pure modules only. The widget layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at
 module top and observes this controller.
 
 What lives here:
@@ -15,7 +15,7 @@ What lives here:
   current project, the latest scan run's ranked records, the live threshold
   filter, the selected candidate with its lightcurve points and its blink
   (cutout images + animated GIF), and frozen-snapshot listener notifications
-  marshalled through ``invoke_on_main`` (the app binds ``GLib.idle_add``);
+  marshalled through ``invoke_on_main`` (the app binds the app's main-loop marshalling);
 - the lightcurve-points sidecar: :func:`save_scan_points` /
   :func:`load_scan_points` — the per-candidate lightcurve points of the
   latest run as a JSON file next to ``project.json`` (FILE-BASED, no store
@@ -83,7 +83,7 @@ DB_CALL_TIMEOUT_S = 30.0
 ScanListener = Callable[["ScanSnapshot"], None]
 
 #: The marshalling callable for listener notifications (the app binds
-#: ``GLib.idle_add``; the default calls directly).
+#: the app's main-loop marshalling; the default calls directly).
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -252,7 +252,7 @@ class ScanController:
       currently open project;
     - ``invoke_on_main`` — the marshalling callable for listener
       notifications AND for store calls made from a non-db thread (the app
-      binds ``GLib.idle_add``; the default calls directly).
+      binds the app's main-loop marshalling; the default calls directly).
 
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
     :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh` (reload the
@@ -333,7 +333,7 @@ class ScanController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     def set_project(self, project: Project | None) -> None:
@@ -668,7 +668,7 @@ class ScanController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as the mover controller.
 
         Before ``fn`` runs, the current project handle is ensured live

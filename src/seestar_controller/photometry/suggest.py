@@ -84,10 +84,10 @@ Conventions (documented choices):
   (:meth:`~seestar_controller.photometry.picking.PickController.pick_at`
   always works in pixel space).
 - **Blocking call:** :meth:`~SuggestionController.refresh` runs the catalog
-  lookup inline (network, up to the catalog timeout) — call it off the GLib
-  main loop; the widget layer (:mod:`.suggestions_panel`) runs it on a worker
+  lookup inline (network, up to the catalog timeout) — call it off the Qt
+  main loop; the widget layer (:mod:`seestar_controller.qt`) runs it on a worker
   thread and marshals the listener notifications back with
-  :func:`GLib.idle_add`.
+  the Qt main-loop marshalling.
 - **Adding a suggestion:** :meth:`~SuggestionController.add_suggestion` converts
   the suggestion's sky coord to a pixel via
   :func:`~seestar_controller.photometry.picking.sky_to_pixel` against the
@@ -172,7 +172,7 @@ LookupFn = Callable[[Any, float], Sequence[Any]]
 #: triggered automatically (target pick changed, radius changed with a target
 #: set). Default None -> run inline (synchronous). The widget layer sets this
 #: to its worker-thread search, so the blocking catalog lookup never runs on
-#: the GLib main loop.
+#: the Qt main loop.
 SearchRunner = Callable[[], Any]
 
 #: Sort mode: **nearest first** — by ``distance_deg`` from the target pick.
@@ -394,7 +394,7 @@ class SuggestionController:
       running :meth:`refresh` inline when a search is triggered automatically
       (target pick changed, radius changed with a target set). Default None
       -> inline (synchronous). The widget layer sets its worker-thread search
-      here, so the blocking catalog lookup never runs on the GLib main loop.
+      here, so the blocking catalog lookup never runs on the Qt main loop.
       Settable via the :attr:`search_runner` property.
     - ``sort_mode`` — how the suggestions are sorted, one of
       :data:`SORT_MODES` (default :data:`SORT_DISTANCE` = the historical

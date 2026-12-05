@@ -36,8 +36,8 @@ What lives here (the data the timeline plot renders, all computed by
   site) and :func:`suggested_labels` (the entry labels in suggested order).
 
 The matplotlib Agg rendering of the model lives in :mod:`.render` (also pure);
-the GTK widget is :mod:`.timeline_view` (ticket 02's widget layer, ``gi`` at
-module top, lazy-exported from the package).
+the Qt widget lives in :mod:`seestar_controller.qt` (pyside6 ticket 10 — the
+old GTK widget was removed in ticket 11).
 """
 
 from __future__ import annotations

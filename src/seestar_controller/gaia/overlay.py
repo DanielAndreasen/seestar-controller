@@ -4,8 +4,8 @@ of gaia-crossmatch issue 03.
 Pure-Python (module boundary per ``.scratch/gaia-crossmatch/spec.md``): no
 GTK imports, no :mod:`seestar_controller.link` / ``ui`` / ``enhance``
 imports — a subprocess test enforces the boundary. numpy + PIL + the store
-+ the sibling pure gaia modules only. The widget layer (:mod:`.overlay_view`)
-imports ``gi`` at module top and is never imported by this module or eagerly
++ the sibling pure gaia modules only. The widget layer (:mod:`seestar_controller.qt`)
+imports ``PySide6`` at module top and is never imported by this module or eagerly
 by the package ``__init__``.
 
 What lives here:
@@ -29,7 +29,7 @@ What lives here:
   search, cache-first -> match) with the configurable match radius + G
   limit, persists the table via the issue-02 glue, and renders the annotated
   overlay. Listener notifications are marshalled through ``invoke_on_main``
-  (the app binds ``GLib.idle_add``).
+  (the app binds the app's main-loop marshalling).
 
 Threading / sqlite thread-affinity: like the mover controller, every STORE
 call goes through :meth:`CrossmatchController._call_store` (direct on the
@@ -122,7 +122,7 @@ MAX_G_LIMIT = 22.0
 CrossmatchListener = Callable[["CrossmatchSnapshot"], None]
 
 #: The marshalling callable for listener notifications (the app binds
-#: ``GLib.idle_add``; the default calls directly).
+#: the app's main-loop marshalling; the default calls directly).
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -355,7 +355,7 @@ class CrossmatchController:
       overlay follows the stack open in the image viewer;
     - ``invoke_on_main`` — the marshalling callable for listener
       notifications AND for store calls made from a non-db thread (the app
-      binds ``GLib.idle_add``; the default calls directly);
+      binds the app's main-loop marshalling; the default calls directly);
     - ``cache`` — the optional
       :class:`~seestar_controller.catalog.cache.QueryCache` for the Gaia
       cone search (default: the gaia cache dir with the default TTL), so
@@ -498,7 +498,7 @@ class CrossmatchController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     def set_project(self, project: Project | None) -> None:
@@ -784,7 +784,7 @@ class CrossmatchController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as the mover controller.
 
         Before ``fn`` runs, the current project handle is ensured live

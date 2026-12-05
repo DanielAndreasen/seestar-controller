@@ -25,7 +25,7 @@ Covers (``.scratch/sub-frames/issues/01-viewer-opens-subs.md``):
 
 The widget tests (Enhance-view list shows the subs with the kind label, row
 click opens a sub; Projects-view frame rows open the frame in the viewer)
-live in tests/test_sub_frames_widgets.py and skip without ``gi``.
+live in tests/test_qt_enhance_widgets.py (PySide6-gated; the GTK widget tests were removed in ticket 11).
 """
 
 import io

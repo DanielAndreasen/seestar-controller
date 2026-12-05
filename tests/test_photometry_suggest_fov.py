@@ -27,7 +27,7 @@ Covered:
 
 The widget layer (greyed/disabled out-of-frame rows in
 :class:`~seestar_controller.photometry.suggestions_panel.SuggestionsPanel`) is
-tested in tests/test_photometry_widgets.py (skips headless).
+tested in tests/test_qt_photometry_widgets.py (skips without PySide6; GTK widgets removed in ticket 11).
 """
 
 import numpy as np

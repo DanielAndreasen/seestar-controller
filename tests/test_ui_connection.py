@@ -606,7 +606,7 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in ui.__all__, name
         assert hasattr(ui, name), name
-    assert "ConnectionPanel" in ui.__all__ and "ConnectionPanel" in ui._WIDGET_EXPORTS
+    assert "ConnectionPanel" not in ui.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert ui.ConnectionController is ConnectionController
     assert ui.ConnectionStatus is ConnectionStatus
     assert ui.describe_scope_state is describe_scope_state
@@ -614,19 +614,14 @@ def test_public_api_is_exported_from_package():
     assert callable(ui.default_device_factory)
 
 
-def test_pure_connection_module_imports_no_gi_no_link_and_widget_layer_stays_lazy():
+def test_pure_connection_module_imports_no_toolkit_no_link():
     code = (
         "import sys;"
         "import seestar_controller.ui;"
         "import seestar_controller.ui.connection;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
-        "assert 'seestar_controller.ui.app' not in sys.modules, 'app imported eagerly';"
-        "assert 'seestar_controller.ui.views' not in sys.modules, 'views imported eagerly';"
-        "assert 'seestar_controller.ui.settings_dialog' not in sys.modules, "
-        "'settings_dialog imported eagerly';"
-        "assert 'seestar_controller.ui.connection_panel' not in sys.modules, "
-        "'connection_panel imported eagerly';"
         "print('clean')"
     )
     result = subprocess.run(

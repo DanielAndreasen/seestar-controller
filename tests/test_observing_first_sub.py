@@ -1,5 +1,6 @@
 """Observing ticket 08 — the first stored sub as the Observe-view preview
-fallback (headless, pure layer; plus a widget test that skips without GTK).
+fallback (headless, pure layer; the widget-side fallback is covered by
+tests/test_qt_observe_widgets.py on the PySide6 view).
 
 The Observe view's right-pane preview is fed by the scope's live preview
 stream; when that stream has no frame yet (absent, or not informative — e.g.
@@ -23,13 +24,8 @@ never emits — the live stream stays idle for the whole test, so anything
 shown in the preview area comes from the stored sub. The capture worker is
 parked on a long poll interval; the store step is driven synchronously with
 :meth:`~seestar_controller.observing.capture.SessionCapture.poll_once`.
-
-The widget test at the bottom uses the same ``pytest.importorskip("gi")`` +
-``Gtk.init_check()`` guards as tests/test_observing_widgets.py and skips in
-the headless sandbox.
 """
 
-import dataclasses
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -468,125 +464,3 @@ def test_first_sub_preview_resets_on_the_next_night(harness, project):
     harness.controller.stop()
     assert ex2.wait(timeout=5)
 
-
-# --- widget layer (skips headless): the Observe view renders the fallback -----------
-#
-# Same guards as tests/test_observing_widgets.py: ``pytest.importorskip("gi")``
-# + the Gtk 4.0 / Adw 1 typelibs + a ``Gtk.init_check()`` (no display -> skip).
-# The gi import happens INSIDE the test so the pure tests above still run in
-# the headless sandbox (no gi module there).
-
-
-class StubObserveController:
-    """Minimal duck-typed ObserveController for the widget test."""
-
-    def __init__(self, queue_controller):
-        self._queue_controller = queue_controller
-        self.connection = SimpleNamespace(status=ConnectionStatus.CONNECTED)
-        self.project = object()
-        self.capture = None
-        self._snapshot = ObserveViewState(
-            executor_state=ExecutorState.STACKING,
-            queue_index=0,
-            entry=None,
-            frames_stacked=1,
-            elapsed_s=10.0,
-            error=None,
-            session="sess-1",
-            queue_entries=queue_controller.entries,
-            preview_frame=None,
-            preview_running=True,
-            night_active=True,
-        )
-        self.listeners: list = []
-
-    @property
-    def queue_controller(self):
-        return self._queue_controller
-
-    @property
-    def snapshot(self):
-        return self._snapshot
-
-    def set_snapshot(self, **changes):
-        self._snapshot = dataclasses.replace(self._snapshot, **changes)
-        for listener in list(self.listeners):
-            listener(self._snapshot)
-
-    def add_listener(self, listener):
-        self.listeners.append(listener)
-        return listener
-
-    def remove_listener(self, listener):
-        if listener in self.listeners:
-            self.listeners.remove(listener)
-
-    def start_night(self, project=None, **kwargs):
-        return SimpleNamespace()
-
-    def pause(self):
-        pass
-
-    def resume(self):
-        pass
-
-    def skip(self):
-        pass
-
-    def stop(self):
-        pass
-
-    def park(self):
-        pass
-
-
-def _first_sub_stub() -> FirstSubFrame:
-    image = np.arange(6 * 8, dtype=np.uint8).reshape(6, 8) * 30
-    return FirstSubFrame(frame_id=3, path="subs/sess-1/2461365.416668.fits", image=image)
-
-
-def test_observe_view_shows_first_sub_fallback_then_live_takes_over():
-    gi = pytest.importorskip("gi")
-    try:
-        gi.require_version("Gtk", "4.0")
-        gi.require_version("Adw", "1")
-    except ValueError as exc:  # typelibs missing
-        pytest.skip(f"GTK 4.0 / libadwaita typelibs missing: {exc}")
-    from gi.repository import Gtk  # ty: ignore[missing-module-member]
-
-    try:
-        ok = Gtk.init_check()
-    except Exception as exc:  # pragma: no cover - backend errors  # noqa: BLE001
-        pytest.skip(f"Gtk.init_check failed: {exc}")
-    if not ok:
-        pytest.skip("no display available (headless environment)")
-
-    from seestar_controller.observing.observe_view import ObserveView
-
-    queue_controller = PlanQueueController()
-    stub = StubObserveController(queue_controller)
-    view = ObserveView(stub, queue_controller=queue_controller)  # ty: ignore[invalid-argument-type]
-
-    # no live frame yet: the stored first sub is the preview fallback
-    stub.set_snapshot(first_sub_frame=_first_sub_stub())
-    assert view.picture.get_paintable() is not None
-    assert not view.preview_placeholder.get_visible()
-    label = view.preview_label.get_label()
-    assert "first sub frame #3" in label
-    assert "8×6" in label
-
-    # the live preview stream takes over once it emits a frame
-    stub.set_snapshot(preview_frame=make_preview_frame(9, width=8, height=6))
-    assert view.picture.get_paintable() is not None
-    label = view.preview_label.get_label()
-    assert "tele frame #9" in label
-
-    # and back to the fallback if the live frame is gone again (same object:
-    # no re-render needed, the texture stays)
-    stub.set_snapshot(preview_frame=None)
-    assert view.picture.get_paintable() is not None
-    assert "first sub frame #3" in view.preview_label.get_label()
-
-    # with neither a live frame nor a stored sub: the placeholder is back
-    stub.set_snapshot(first_sub_frame=None)
-    assert view.preview_placeholder.get_visible()

@@ -7,7 +7,7 @@ docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib
 the sibling pure modules :mod:`.lightcurve` / :mod:`.fold` only. No
 :mod:`seestar_controller.link`, no :mod:`ui`, no :mod:`photometry`, no
 :mod:`enhance` imports. The widget layer (the export buttons on the
-Lightcurve view page, :mod:`seestar_controller.ui.views`) imports ``gi`` at
+Lightcurve view page, :mod:`seestar_controller.qt`) imports ``PySide6`` at
 module top and calls into this module.
 
 What lives here:

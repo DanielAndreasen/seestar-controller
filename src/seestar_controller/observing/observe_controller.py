@@ -14,7 +14,7 @@ alone never pulls the link, the ui package, or this module into
 :class:`ObserveController` is the object the app owns (one shared instance,
 like the ui :class:`~seestar_controller.ui.connection.ConnectionController`
 and the :class:`~.queue_controller.PlanQueueController`) and the Observe view
-widget (:mod:`.observe_view`) renders:
+widget (:mod:`seestar_controller.qt`) renders:
 
 - ``connection`` — the ui :class:`~seestar_controller.ui.connection.ConnectionController`
   (device access: ``connection.device`` / ``connection.status`` /
@@ -29,7 +29,7 @@ widget (:mod:`.observe_view`) renders:
   :class:`~seestar_controller.link.preview.PreviewStream` **from the device**
   (the scope host of the connected transport, image ports :4800/:4804);
 - ``invoke_on_main`` — marshals every callback onto the "main" thread (the
-  app binds ``GLib.idle_add``; the default calls directly, so tests are
+  app binds the app's main-loop marshalling; the default calls directly, so tests are
   synchronous);
 - ``preview_max_fps`` — the display throttle for preview frames
   (:class:`~seestar_controller.link.preview.FrameThrottle`).
@@ -95,7 +95,7 @@ What it does:
   :meth:`close_and_start_new` then starts a fresh night.
 
 All callbacks (executor snapshots, preview frames, queue events) are
-marshalled through ``invoke_on_main``, so with ``GLib.idle_add`` nothing
+marshalled through ``invoke_on_main``, so with the app's main-loop marshalling nothing
 touches GTK from a worker/dispatcher thread.
 
 NOTE (user AFK, no real scope — docs/wiki/assumptions.md): all link

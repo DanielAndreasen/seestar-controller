@@ -138,3 +138,34 @@ Option (b) (cp314 wheel) is ruled out — none exists on PyPI as of 2026-11-21.
 
 - Headless (this sandbox, no gi): `uv run seestar-controller gui` → rc 1, clean multi-line error naming fixes A and B (no traceback); full suite green except the known pre-existing **no-gi** failures (see "Known pre-existing test failures" above); ty + ruff clean.
 - Source-build path verified live 2026-11-21 in a throwaway 3.14 venv (see Investigation): `import gi` + Gtk 4.0 + Adw 1 + cairo OK. On the desktop, after A or B, `uv run seestar-controller gui` opens the window under Python 3.14 and the gi-gated widget tests run instead of skipping — and then fail on the known app-improvement bugs (issues 01–04/09–11), not on the upgrade.
+
+## 2026-12-05 — GTK removed entirely (pyside6-migration ticket 11)
+
+Dated note, added on top of the history above (not a rewrite): after
+pyside6-migration tickets 01–10 ported every view to PySide6 (`qt/`), ticket
+11 deleted the whole GTK widget layer — `ui/app.py`, `ui/views.py`,
+`ui/toast.py`, `ui/settings_dialog.py`, `ui/connection_panel.py`,
+`ui/notification_log.py` and all per-feature `*_view.py`/`view.py`/`viewer.py`
+widget modules, the `gui-gtk` CLI subcommand, and the `gi` entries in the
+ty overrides + boundary-test allowlists. The pure `ui/` modules (state,
+settings, connection, notifications, recent, project_controller, mode) stay
+— they are toolkit-free.
+
+Consequences (verified 2026-12-05 on branch `wt/pyside6-11-gtk-removal`):
+
+- **No `gi` import remains anywhere in `src/`** — enforced by
+  `tests/test_pyside6_boundary.py::test_no_gi_import_remains_anywhere_in_src`.
+  The `gi`-gated widget test suites were deleted (their PySide6 ports
+  `tests/test_qt_*_widgets.py` skip via `pytest.importorskip("PySide6")`).
+- The **no-gi failure set from the section above is gone**:
+  `test_visibility_planner.py`'s purity/module-set test now passes without
+  gi (the package is pure only; `timeline_view.py` no longer exists), and
+  `test_report_sections.py::test_movers_section_omitted_when_no_moving_objects_package`
+  also passes now. The CI deselect list in `.github/workflows/ci.yml` was
+  emptied — the full suite is green with no deselects.
+- `uv run pytest -q -n auto` is fully green in a plain `uv sync` (no-extra)
+  venv; `seestar-controller gui` fails only with the clean
+  PySide6-missing message until `uv sync --extra gui`.
+- The `gui` extra is unchanged (`pyside6>=6.8`, pure pip wheels); nothing
+  pygobject/pycairo-related remains in `pyproject.toml`. Issue 06 above is
+  now historical: there is no `gi` path to set up anymore.

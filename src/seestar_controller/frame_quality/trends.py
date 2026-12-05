@@ -8,7 +8,7 @@ test enforces the boundary) — stdlib + :mod:`numpy` +
 :mod:`astropy` import (AltAz airmass) is LAZY inside
 :func:`airmass_series`, the same pattern as
 :func:`.metrics.score_frame`'s astropy/photutils imports. The widget layer
-(:mod:`.quality_view`) imports ``gi`` at module top and is never imported by
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by
 this module or eagerly by the package ``__init__``.
 
 What lives here:
@@ -52,7 +52,7 @@ What lives here:
   :meth:`refresh` / :meth:`set_project` / :meth:`attach_viewer` /
   :meth:`sessions` / :meth:`select_session` / :meth:`set_observer`, and
   listeners with frozen snapshots marshalled via ``invoke_on_main`` (the app
-  binds ``GLib.idle_add``; the default calls directly, so tests are
+  binds the app's main-loop marshalling; the default calls directly, so tests are
   synchronous).
 
 Conventions (documented choices):
@@ -570,7 +570,7 @@ class QualitySnapshot:
 QualityListener = Callable[[QualitySnapshot], None]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget layer
-#: binds this to ``GLib.idle_add``; the default calls it directly.
+#: binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -596,7 +596,7 @@ class QualityController:
       project is set, so the quality trends follow the currently open project;
     - ``invoke_on_main`` — the marshalling callable for listener notifications
       AND for store calls made from a non-db thread (the app binds
-      ``GLib.idle_add``; the default calls directly);
+      the app's main-loop marshalling; the default calls directly);
     - ``observer`` — the :class:`Observer` the airmass is computed at (default
       :data:`DEFAULT_OBSERVER`); :meth:`set_observer` replaces it.
 
@@ -648,7 +648,7 @@ class QualityController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     @property
@@ -828,7 +828,7 @@ class QualityController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as
         :class:`seestar_controller.analysis.lightcurve.LightcurveController`.
 

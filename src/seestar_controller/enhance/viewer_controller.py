@@ -4,13 +4,13 @@
 This is a PURE module: **no ``gi`` import** (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 numpy/PIL + :mod:`seestar_controller.store` only. The widget layer
-(:mod:`.viewer`) imports ``gi`` at module top and is never imported by this
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by this
 module or eagerly by the package ``__init__``.
 
 :class:`ViewerController` is the object the app owns (one shared instance, like
 the ui :class:`~seestar_controller.ui.connection.ConnectionController` and the
 observing :class:`~seestar_controller.observing.queue_controller.PlanQueueController`)
-and the Enhance view's :class:`~.viewer.ImageViewer` widget renders:
+and the Enhance view's ``ImageViewer`` widget renders:
 
 - :meth:`set_project` — set/replace the current store project (the Projects
   view is a later ticket, so for now the app sets it programmatically; with no

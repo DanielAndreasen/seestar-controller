@@ -855,7 +855,9 @@ def test_capture_names_are_lazy_exports():
         "session_log_path",
         "CaptureFactory",
         "default_capture_factory",
-        "SessionLogDialog",
+        # ("SessionLogDialog" was removed from __all__ in pyside6 ticket 11 —
+        # the GTK widget module was deleted; the Qt port lives in
+        # seestar_controller.qt)
     ):
         assert name in observing.__all__, name
     assert observing._EXECUTOR_EXPORTS["SessionCapture"] == "capture"
@@ -863,7 +865,9 @@ def test_capture_names_are_lazy_exports():
     assert observing._EXECUTOR_EXPORTS["LogEvent"] == "capture"
     assert observing._EXECUTOR_EXPORTS["default_capture_factory"] == "observe_controller"
     assert observing._EXECUTOR_EXPORTS["CaptureFactory"] == "observe_controller"
-    assert observing._WIDGET_EXPORTS["SessionLogDialog"] == "session_log_dialog"
+    # no widget exports anymore (ticket 11)
+    assert not hasattr(observing, "_WIDGET_EXPORTS")
+    assert "SessionLogDialog" not in observing.__all__
     assert observing.SessionCapture is SessionCapture
     assert observing.SessionLog is SessionLog
     assert observing.LogEvent is LogEvent

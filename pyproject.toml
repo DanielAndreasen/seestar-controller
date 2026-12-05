@@ -29,9 +29,9 @@ seestar-controller = "seestar_controller.cli:main"
 # docs/wiki/dependency-upgrade.md, issue-06 entry, 2026-11-21). On desktop
 # Linux the Qt runtime may still ask for system libs at LAUNCH time (libGL,
 # libxkbcommon, …) — install them only if Qt complains, they are not needed
-# to install. The legacy GTK4 shell (seestar_controller.ui, PyGObject) stays
-# in the tree until the follow-up migration tickets port the remaining views;
-# launch it with `seestar-controller gui-gtk` (still needs a system gi).
+# to install. The legacy GTK4/libadwaita widget layer (PyGObject/gi) was
+# removed entirely in pyside6-migration ticket 11 — `seestar-controller gui`
+# is the only GUI entry point now.
 gui = [
     "pyside6>=6.8",
 ]
@@ -57,12 +57,14 @@ dev = [
 ]
 
 [tool.ty]
-# The sandbox/CI has no PyGObject and (without the gui extra) no PySide6: the
-# widget-layer modules import `gi` / `PySide6` at module top (the pure/widget
-# split; the widget tests skip via pytest.importorskip). `gi` is a system
-# package on the desktop target and PySide6 only comes with the opt-in `gui`
-# extra, so these imports are unresolvable in a plain `uv sync` environment
-# only — silence import-not-found for exactly those files.
+# The sandbox/CI has no PySide6 (without the gui extra): the widget-layer
+# modules under `src/seestar_controller/qt/` and the qt widget tests import
+# `PySide6` at module top (the pure/widget split; the widget tests skip via
+# pytest.importorskip). PySide6 only comes with the opt-in `gui` extra, so
+# these imports are unresolvable in a plain `uv sync` environment only —
+# silence import-not-found for exactly those files. (The GTK/`gi` widget
+# layer was removed in pyside6-migration ticket 11 — no `gi` import remains
+# anywhere in src/, enforced by tests/test_pyside6_boundary.py.)
 [[tool.ty.overrides]]
 include = [
     "src/seestar_controller/qt/__init__.py",
@@ -91,44 +93,6 @@ include = [
     "src/seestar_controller/qt/viewer.py",
     "src/seestar_controller/qt/views.py",
     "src/seestar_controller/qt/visibility_view.py",
-    "src/seestar_controller/analysis/lightcurve_view.py",
-    "src/seestar_controller/analysis/period_view.py",
-    "src/seestar_controller/astrometry/view.py",
-    "src/seestar_controller/enhance/enhance_view.py",
-    "src/seestar_controller/enhance/viewer.py",
-    "src/seestar_controller/frame_quality/quality_view.py",
-    "src/seestar_controller/gaia/overlay_view.py",
-    "src/seestar_controller/hr_diagram/view.py",
-    "src/seestar_controller/moving_objects/overlay_view.py",
-    "src/seestar_controller/observing/observe_view.py",
-    "src/seestar_controller/observing/queue_editor.py",
-    "src/seestar_controller/observing/report_panel.py",
-    "src/seestar_controller/observing/session_log_dialog.py",
-    "src/seestar_controller/observing/stale_session_dialog.py",
-    "src/seestar_controller/photometry/results_view.py",
-    "src/seestar_controller/photometry/star_picker.py",
-    "src/seestar_controller/photometry/suggestions_panel.py",
-    "src/seestar_controller/ui/app.py",
-    "src/seestar_controller/ui/connection_panel.py",
-    "src/seestar_controller/ui/notification_log.py",
-    "src/seestar_controller/ui/settings_dialog.py",
-    "src/seestar_controller/ui/toast.py",
-    "src/seestar_controller/ui/views.py",
-    "src/seestar_controller/variable_scan/view.py",
-    "src/seestar_controller/visibility/timeline_view.py",
-    "tests/test_analysis_widgets.py",
-    "tests/test_astrometry_view_widgets.py",
-    "tests/test_enhance_widgets.py",
-    "tests/test_frame_quality_widgets.py",
-    "tests/test_gaia_overlay_widgets.py",
-    "tests/test_hr_diagram_view_widgets.py",
-    "tests/test_moving_objects_widgets.py",
-    "tests/test_offline_analysis_widgets.py",
-    "tests/test_offline_mode_widgets.py",
-    "tests/test_observing_first_sub.py",
-    "tests/test_observing_frame_stored_widgets.py",
-    "tests/test_observing_widgets.py",
-    "tests/test_photometry_widgets.py",
     "tests/test_qt_analysis_widgets.py",
     "tests/test_qt_astrometry_widgets.py",
     "tests/test_qt_enhance_widgets.py",
@@ -143,19 +107,11 @@ include = [
     "tests/test_qt_shell_widgets.py",
     "tests/test_qt_ui_chrome_widgets.py",
     "tests/test_qt_visibility_widgets.py",
-    "tests/test_recent_widgets.py",
-    "tests/test_report_widgets.py",
-    "tests/test_sub_frames_analysis_widgets.py",
-    "tests/test_sub_frames_widgets.py",
-    "tests/test_ui_projects_stack_subs.py",
-    "tests/test_ui_widgets.py",
-    "tests/test_variable_scan_view_widgets.py",
-    "tests/test_visibility_widgets.py",
 ]
 [tool.ty.overrides.rules]
 import-not-found = "ignore"
-# In a gi/PySide6-present environment those same `gi.repository` / `PySide6`
-# imports resolve but have no stubs, so `ty: ignore[missing-module-member]`
-# comments there are used; with import-not-found ignored above they become
-# unused in no-toolkit environments.
+# In a PySide6-present environment those same `PySide6` imports resolve but
+# have no stubs, so `ty: ignore[missing-module-member]` comments there are
+# used; with import-not-found ignored above they become unused in
+# no-toolkit environments.
 unused-ignore-comment = "ignore"

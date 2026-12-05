@@ -59,7 +59,7 @@ Threading model (documented choice)
 sqlite connections are thread-affine (verified: cross-thread use raises
 ``sqlite3.ProgrammingError``), so — like the executor — **all store calls
 happen on the thread that owns the project db** (the "main" thread; the app
-binds ``GLib.idle_add`` via ``invoke_on_main``). The capture worker thread
+binds the app's main-loop marshalling via ``invoke_on_main``). The capture worker thread
 only does the network downloads and then *schedules* the store step:
 ``invoke_on_main(lambda: self._apply(items))``. :meth:`SessionCapture.poll_once`
 runs one full cycle synchronously on the **calling** thread (used by tests
@@ -364,7 +364,7 @@ class SessionCapture:
     - ``poll_interval_s`` — the download poll interval (the worker also
       wakes on every pushed ``Stack`` progress event);
     - ``invoke_on_main`` — marshals the store step onto the db-owning
-      thread (the app binds ``GLib.idle_add``; default: direct call);
+      thread (the app binds the app's main-loop marshalling; default: direct call);
     - ``bus`` — the notification bus for capture errors (optional);
     - ``download_timeout`` — per-request timeout for the downloads;
     - ``clock`` — the wall clock (tests inject a fake).

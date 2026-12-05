@@ -920,15 +920,14 @@ def test_measure_module_source_scan_no_gi_and_package_module_set():
         "pure module measure imports gi"
     )
     modules = {path.stem for path in PHOTOMETRY_PACKAGE_DIR.glob("*.py")}
+    # ticket 11: the GTK widget modules (star_picker / suggestions_panel /
+    # results_view) are deleted — the package is pure only
     assert modules == {
         "__init__",
         "picking",
         "suggest",
         "measure",
         "run",
-        "star_picker",
-        "suggestions_panel",
-        "results_view",
     }
 
 

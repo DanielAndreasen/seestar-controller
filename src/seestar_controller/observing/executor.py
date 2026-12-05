@@ -78,7 +78,7 @@ caller's thread; :meth:`run` = start + join and returns the final snapshot;
 ``resume()`` / ``skip()`` / ``stop()`` are thread-safe commands (a
 :class:`queue.Queue` consumed by the loop). Every listener notification is
 marshalled through ``invoke_on_main`` (the widget layer binds it to
-``GLib.idle_add``; the default calls it directly), and listeners receive a
+the app's main-loop marshalling; the default calls it directly), and listeners receive a
 frozen :class:`ExecutorSnapshot` on every transition **and** on every stacking
 progress tick (``frames_stacked`` / ``elapsed_s`` updates).
 
@@ -224,7 +224,7 @@ class ExecutorSnapshot:
 ExecutorListener = Callable[[ExecutorSnapshot], None]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget layer
-#: binds this to ``GLib.idle_add``; the default calls it directly.
+#: binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 

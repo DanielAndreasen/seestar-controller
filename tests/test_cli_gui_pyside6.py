@@ -3,7 +3,7 @@
 The `gui` extra is pure pip (PySide6 ships official manylinux wheels covering
 CPython 3.14), so `seestar-controller gui` without the extra must fail
 cleanly with a message naming `uv sync --extra gui` — no traceback, no
-system-package instructions (those belong to the legacy `gui-gtk` path).
+system-package instructions (there is no legacy `gui-gtk` path anymore — GTK was removed in ticket 11).
 
 Pure tests: no PySide6 import, no network. The import of
 `seestar_controller.qt.app` is forced to fail (or faked) via `sys.modules`,

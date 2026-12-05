@@ -67,23 +67,11 @@ Strict two-layer split (the sandbox has no GTK, see docs/wiki/assumptions.md):
   :class:`~.lightcurve.LightcurveController`
   (:meth:`~.lightcurve.LightcurveController.set_excluded` /
   :meth:`~.lightcurve.LightcurveController.toggle_excluded`).
-- **Widget layer** — :mod:`.lightcurve_view` (:class:`~.lightcurve_view.LightcurveView`,
-  the Lightcurve view's plot: a :class:`Gtk.DrawingArea` painting mag vs JD
-  with one color per session + legend, error bars per point, excluded points
-  marked red, the inverted mag axis, zoom (scroll around the cursor) /
-  pan (drag) / double-click reset driven by the pure transform math, and —
-  ticket 04 — a click on a data point toggles its outlier flag), and
-  :mod:`.period_view` (:class:`~.period_view.PeriodView`, ticket 03: the
-  periodogram plot with clickable top-N peak markers, the manual period
-  entry, and the phase-folded lightcurve plot — ticket 04 adds the same
-  click-a-point outlier toggle on the folded plot). Both import ``gi`` at
-  module top and are re-exported here **lazily** (PEP 562 ``__getattr__``),
-  so ``import seestar_controller.analysis`` never imports ``gi``. The
-  ticket-04 export buttons live on the Lightcurve view PAGE
-  (:mod:`seestar_controller.ui.views`), which has both shared controllers.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` (see the README).
+- **Widget layer** — the PySide6 ports of the views live in
+  :mod:`seestar_controller.qt` (``LightcurveView`` / ``PeriodView``, pyside6
+  tickets 06); this package stays pure — ``import seestar_controller.analysis``
+  never imports ``gi`` or ``PySide6`` (the old GTK widget modules
+  ``.lightcurve_view`` / ``.period_view`` were removed in ticket 11).
 
 Ticket 01 covers the lightcurve view; ticket 02 adds the Lomb-Scargle
 periodogram core; ticket 03 adds period selection + phase fold; ticket 04
@@ -161,23 +149,6 @@ from .periodogram import (
     select_peaks,
 )
 
-#: Widget-layer names re-exported lazily (importing the module pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "LightcurveView": "lightcurve_view",
-    "PeriodView": "period_view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ALLOWED_NORMALIZATIONS",
     "AXIS_COLOR",
@@ -214,14 +185,11 @@ __all__ = [
     "LightcurveListener",
     "LightcurvePoint",
     "LightcurveSnapshot",
-    # widget layer (lazy, imports gi):
-    "LightcurveView",
     "Peak",
     "PeriodController",
     "PeriodError",
     "PeriodListener",
     "PeriodSnapshot",
-    "PeriodView",
     "PeriodogramError",
     "PeriodogramResult",
     "PlotGeometry",

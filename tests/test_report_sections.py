@@ -209,8 +209,7 @@ def _fake_moving_objects(monkeypatch, session_movers: Any) -> types.ModuleType:
 
 def _block_moving_objects_import(monkeypatch) -> None:
     """Make ``import seestar_controller.moving_objects`` raise ImportError, as
-    when the package is absent: a ``None`` ``sys.modules`` entry (the same
-    trick as ``test_cli_gui_gi_error._block_app_import``). This keeps the
+    when the package is absent: a ``None`` ``sys.modules`` entry (a module-level ``None`` entry). This keeps the
     "no package" premise deterministic under ``pytest -n auto``, where another
     test in the same worker may already have imported the real package."""
     import seestar_controller

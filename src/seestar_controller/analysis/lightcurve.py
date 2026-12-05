@@ -5,7 +5,7 @@ This is a PURE module: **no ``gi`` import** (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`seestar_controller.store` only. No :mod:`seestar_controller.link`, no
 :mod:`ui`, no :mod:`photometry` imports. The widget layer
-(:mod:`.lightcurve_view`) imports ``gi`` at module top and is never imported
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported
 by this module or eagerly by the package ``__init__``.
 
 What lives here:
@@ -30,7 +30,7 @@ What lives here:
   listeners (:meth:`~LightcurveController.add_listener` /
   :meth:`~LightcurveController.remove_listener`) get a frozen
   :class:`LightcurveSnapshot` on every change, marshalled through
-  ``invoke_on_main`` (the app binds ``GLib.idle_add``; the default calls
+  ``invoke_on_main`` (the app binds the app's main-loop marshalling; the default calls
   directly, so tests are synchronous). The snapshot NEVER raises: no project
   or an empty project yields an empty snapshot, a store failure yields
   ``error`` set — the view renders whatever it gets. **Ticket 04** adds the
@@ -158,7 +158,7 @@ class LightcurveSnapshot:
 LightcurveListener = Callable[[LightcurveSnapshot], None]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget layer
-#: binds this to ``GLib.idle_add``; the default calls it directly.
+#: binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -464,7 +464,7 @@ class LightcurveController:
       project is set, so the lightcurve follows the currently open project;
     - ``invoke_on_main`` — the marshalling callable for listener notifications
       AND for store calls made from a non-db thread (the app binds
-      ``GLib.idle_add``; the default calls directly).
+      the app's main-loop marshalling; the default calls directly).
 
     Operations: :attr:`snapshot` (the frozen :class:`LightcurveSnapshot` —
     never raises), :meth:`refresh` (reload + notify), :meth:`set_project`,
@@ -508,7 +508,7 @@ class LightcurveController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     @property
@@ -695,7 +695,7 @@ class LightcurveController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as
         :class:`seestar_controller.photometry.run.RunController`.
 

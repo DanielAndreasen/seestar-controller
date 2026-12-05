@@ -1,7 +1,10 @@
 """Package boundary tests for seestar_controller.variable_scan — the pure
-core must never import GTK (``gi``) or the widget/link layers, enforced in a
-fresh subprocess like photometry's/gaia's/moving-objects' boundary test, plus
-a source scan and the module-set / public-API checks."""
+core must never import GTK (``gi``) or PySide6, nor the widget/link layers,
+enforced in a fresh subprocess like photometry's/gaia's/moving-objects'
+boundary test, plus a source scan and the module-set / public-API checks.
+Since pyside6-migration ticket 11 the GTK widget module (``view``) is
+deleted — the package is pure only (the Qt port lives in
+``seestar_controller.qt``)."""
 
 from __future__ import annotations
 
@@ -28,11 +31,10 @@ def test_variable_scan_package_imports_no_gi_no_link_no_ui_no_enhance():
         "import seestar_controller.variable_scan.export;"
         "import seestar_controller.variable_scan.controller;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
         "assert 'seestar_controller.ui' not in sys.modules, 'ui imported eagerly';"
         "assert 'seestar_controller.enhance' not in sys.modules, 'enhance imported eagerly';"
-        "assert 'seestar_controller.variable_scan.view' not in sys.modules, ("
-        "'widget module imported eagerly');"
         "print('clean')"
     )
     result = subprocess.run(
@@ -42,9 +44,9 @@ def test_variable_scan_package_imports_no_gi_no_link_no_ui_no_enhance():
     assert "clean" in result.stdout
 
 
-#: Pure modules must never import gi / link / ui / enhance; the widget module
-#: (view) is the single exception and must import gi at the top, before any
-#: ``from gi.repository`` import.
+#: Pure modules must never import gi / PySide6 / link / ui / enhance. Since
+#: ticket 11 there is no widget module left in this package (the GTK ``view``
+#: was deleted; the Qt port lives in ``seestar_controller.qt``).
 PURE_MODULES = {
     "__init__",
     "errors",
@@ -56,24 +58,17 @@ PURE_MODULES = {
     "export",
     "controller",
 }
-WIDGET_MODULES = {"view"}
 
 
-def test_variable_scan_modules_source_scan_no_gi_import():
+def test_variable_scan_modules_source_scan_no_gi_no_pyside6_import():
     for path in sorted(VARIABLE_SCAN_PACKAGE_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if path.stem in WIDGET_MODULES:
-            gi_line = re.search(r"^\s*import gi\b", source, re.MULTILINE)
-            assert gi_line is not None, f"{path.name} must import gi at module top"
-            first_repo = re.search(r"^\s*from gi\.repository", source, re.MULTILINE)
-            assert first_repo is not None, f"{path.name} must use gi.repository"
-            assert gi_line.start() < first_repo.start(), (
-                f"{path.name}: 'import gi' must come before 'from gi.repository'"
-            )
-            continue
         assert path.stem in PURE_MODULES, f"unexpected module {path.name}"
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
         )
         assert not re.search(
             r"^\s*(import|from)\s+seestar_controller\.(link|ui|enhance)\b",
@@ -83,26 +78,24 @@ def test_variable_scan_modules_source_scan_no_gi_import():
 
 
 def test_variable_scan_package_module_set():
+    # ticket 11: the GTK widget module (view) is deleted — pure modules only
     modules = {path.stem for path in VARIABLE_SCAN_PACKAGE_DIR.glob("*.py")}
-    assert modules == PURE_MODULES | WIDGET_MODULES
+    assert modules == PURE_MODULES
 
 
-def test_variable_scan_widget_exports_lazy():
+def test_variable_scan_has_no_widget_exports_since_ticket_11():
     from seestar_controller import variable_scan
 
-    assert variable_scan._WIDGET_EXPORTS == {"VariableScanView": "view"}
-    assert "VariableScanView" in variable_scan.__all__
-    # accessing the widget name must NOT happen at import time; only the
-    # attribute lookup triggers the lazy import (and needs gi):
-    assert "view" not in sys.modules or "gi" in sys.modules
+    # the GTK widget module was deleted in ticket 11: no lazy widget exports
+    # remain (the Qt port lives in seestar_controller.qt)
+    assert not hasattr(variable_scan, "_WIDGET_EXPORTS")
+    assert "VariableScanView" not in variable_scan.__all__
 
 
 def test_variable_scan_public_api_is_exported_from_package():
     from seestar_controller import variable_scan
 
     for name in variable_scan.__all__:
-        if name in variable_scan._WIDGET_EXPORTS:
-            continue  # lazy widget export: importing it needs gi (headless here)
         assert hasattr(variable_scan, name), name
     for name in (
         "ScanError",

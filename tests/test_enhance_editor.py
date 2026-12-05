@@ -40,7 +40,7 @@ Covers :mod:`seestar_controller.enhance.editor_controller`:
   :class:`~seestar_controller.enhance.viewer_controller.ViewerController`
   over a tmp store project.
 
-The widget tests live in tests/test_enhance_widgets.py and skip without ``gi``.
+The widget tests live in tests/test_qt_enhance_widgets.py and skip without ``PySide6`` (the GTK widget modules were removed in pyside6-migration ticket 11).
 """
 
 import collections
@@ -699,22 +699,28 @@ def test_editor_controller_module_imports_no_gi_no_link_no_ui_widget_stays_lazy(
     assert "clean" in result.stdout
 
 
-def test_editor_controller_source_has_no_gi_and_widget_module_ordered():
+def test_editor_controller_source_has_no_toolkit_and_package_is_widget_free_since_ticket_11():
+    # pyside6-migration ticket 11 deleted the GTK widget modules
+    # (enhance_view / viewer): the package is now PURE ONLY
     source = (ENHANCE_PACKAGE_DIR / "editor_controller.py").read_text(encoding="utf-8")
     assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
         "pure module editor_controller imports gi"
     )
-    lines = (ENHANCE_PACKAGE_DIR / "enhance_view.py").read_text(encoding="utf-8").splitlines()
-    gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-    assert gi_lines, "widget module enhance_view has no 'import gi' at module top"
-    repo_line = next(
-        i for i, line in enumerate(lines) if line.startswith("from gi.repository")
+    assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+        "pure module editor_controller imports PySide6"
     )
-    assert gi_lines[0] < repo_line, "'import gi' must come before 'from gi.repository'"
-    assert enhance._WIDGET_EXPORTS == {
-        "EnhanceEditor": "enhance_view",
-        "ImageViewer": "viewer",
-    }
+    for path in sorted(ENHANCE_PACKAGE_DIR.glob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(import gi|from gi)\b", src, re.MULTILINE), (
+            f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", src, re.MULTILINE), (
+            f"{path.name} imports PySide6"
+        )
+    # no lazy widget exports anymore (the Qt ports live in seestar_controller.qt)
+    assert not hasattr(enhance, "_WIDGET_EXPORTS")
+    assert "EnhanceEditor" not in enhance.__all__
+    assert "ImageViewer" not in enhance.__all__
 
 
 def test_editor_api_exported_from_package():
@@ -730,7 +736,7 @@ def test_editor_api_exported_from_package():
     ):
         assert name in enhance.__all__, name
         assert hasattr(enhance, name), name
-    assert "EnhanceEditor" in enhance.__all__ and "EnhanceEditor" in enhance._WIDGET_EXPORTS
+    assert "EnhanceEditor" not in enhance.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert enhance.MAX_UNDO_ENTRIES == 50
     assert enhance.DEFAULT_DEBOUNCE_S == 0.05
     assert enhance.EditorController is editor_controller.EditorController

@@ -9,16 +9,17 @@
 ## Testing (CI-style)
 
 - `uv sync && uv run pytest` runs the full suite headless: pure tests pass with
-  no display; widget tests (`tests/test_ui_widgets.py`) skip without GTK
-  (`pytest.importorskip("gi")`; when `gi` is importable but there is no
-  display, `Gtk.init_check()` returns False and they skip too). On the desktop
-  with `python3-gi gir1.2-gtk-4.0 gir1.2-adw-1` they run — optionally under
-  `xvfb-run -a uv run pytest` (a virtual display standing in for a dummy GTK
-  backend).
+  no display; the PySide6 widget tests (`tests/test_qt_*_widgets.py`) skip
+  without the `gui` extra (`pytest.importorskip("PySide6")`) and run on the
+  offscreen QPA platform (`QT_QPA_PLATFORM=offscreen` from
+  `tests/conftest.py`) once `uv sync --extra gui` is installed. GTK is gone:
+  since pyside6-migration ticket 11 no `gi` import remains anywhere in `src/`
+  and the gi-gated suites were deleted.
 - ui pure/widget split rule (enforced by a subprocess test in
-  `tests/test_ui_harness.py`): pure ui modules (`state`, `settings`,
-  `connection`, `notifications`) never import `gi`; widget modules import `gi`
-  at module top and are lazy-exported from `ui/__init__.py` (PEP 562), so
-  `import seestar_controller.ui` never imports GTK. Controller tests build
-  the app-level controllers headless via the `ui_harness` fixture in
-  `tests/conftest.py` (fakes only — no network, no gi).
+  `tests/test_ui_harness.py` and `tests/test_pyside6_boundary.py`): pure modules
+  (`ui/state`, `ui/settings`, `ui/connection`, `ui/notifications`, …) never
+  import a GUI toolkit (`gi` or `PySide6`); widget modules live under `qt/`
+  and import `PySide6` at module top, lazily exported from the `qt` package
+  (PEP 562), so importing a pure package never pulls in a toolkit. Controller
+  tests build the app-level controllers headless via the `ui_harness` fixture
+  in `tests/conftest.py` (fakes only — no network, no toolkit).

@@ -23,8 +23,9 @@ lazy) + a source-scan audit mirroring tests/test_enhance_fits.py.
 
 The catalog-assist pure layer (ticket 02, :mod:`seestar_controller.photometry.suggest`)
 is tested in tests/test_photometry_suggest.py; the widget layer
-(``StarPickerView`` + ``SuggestionsPanel``) in tests/test_photometry_widgets.py
-(skips headless).
+(``StarPickerView`` + ``SuggestionsPanel``) was ported to Qt in
+tests/test_qt_photometry_widgets.py (the GTK widget modules were deleted in
+pyside6-migration ticket 11).
 """
 
 import dataclasses
@@ -78,7 +79,9 @@ REAL_SEESTAR_SUB = FIXTURES_DIR / "seestar_sub_no_wcs.fits"
 PURE_PHOTOMETRY_MODULES = ("__init__", "picking", "suggest", "measure", "run")
 
 #: The widget photometry modules — ``gi`` at module top, lazy-exported via PEP 562.
-WIDGET_PHOTOMETRY_MODULES = ("star_picker", "suggestions_panel", "results_view")
+#: Since pyside6-migration ticket 11 there are NO widget modules left in this
+#: package (the GTK star_picker / suggestions_panel / results_view were
+#: deleted; the Qt ports live in seestar_controller.qt).
 
 T0 = datetime(2026, 11, 20, 22, 0, 0, tzinfo=UTC)
 DATE1 = "2026-11-20T22:00:00.000"
@@ -922,25 +925,21 @@ def test_pure_photometry_modules_import_no_gi_no_link_no_ui_no_enhance_and_widge
     assert "clean" in result.stdout
 
 
-def test_every_photometry_module_is_pure_or_widget_and_lazy_exported():
+def test_every_photometry_module_is_pure_and_toolkit_free_since_ticket_11():
+    # ticket 11 deleted the GTK widget modules (star_picker /
+    # suggestions_panel / results_view): the package is now PURE ONLY
     modules = {path.stem for path in PHOTOMETRY_PACKAGE_DIR.glob("*.py")}
-    assert modules == set(PURE_PHOTOMETRY_MODULES) | set(WIDGET_PHOTOMETRY_MODULES)
+    assert modules == set(PURE_PHOTOMETRY_MODULES)
     for name in PURE_PHOTOMETRY_MODULES:
         source = (PHOTOMETRY_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"pure module {name} imports gi"
         )
-    for name in WIDGET_PHOTOMETRY_MODULES:
-        lines = (PHOTOMETRY_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8").splitlines()
-        gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-        assert gi_lines, f"widget module {name} has no 'import gi' at module top"
-        repo_line = next(
-            i for i, line in enumerate(lines) if line.startswith("from gi.repository")
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"pure module {name} imports PySide6"
         )
-        assert gi_lines[0] < repo_line, (
-            f"widget module {name}: 'import gi' must come before 'from gi.repository'"
-        )
-    assert set(photometry._WIDGET_EXPORTS.values()) == set(WIDGET_PHOTOMETRY_MODULES)
+    # no lazy widget exports anymore (the Qt ports live in seestar_controller.qt)
+    assert not hasattr(photometry, "_WIDGET_EXPORTS")
 
 
 def test_public_api_is_exported_from_package():
@@ -979,21 +978,17 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in photometry.__all__, name
         assert hasattr(photometry, name), name
-    assert "StarPickerView" in photometry.__all__
-    assert "SuggestionsPanel" in photometry.__all__
-    assert "ResultsPanel" in photometry.__all__
-    assert photometry._WIDGET_EXPORTS == {
-        "StarPickerView": "star_picker",
-        "SuggestionsPanel": "suggestions_panel",
-        "ResultsPanel": "results_view",
-    }
+    # GTK widget names removed in ticket 11 (Qt ports live in seestar_controller.qt)
+    assert "StarPickerView" not in photometry.__all__
+    assert "SuggestionsPanel" not in photometry.__all__
+    assert "ResultsPanel" not in photometry.__all__
     assert photometry.PickController is picking.PickController
     assert photometry.pixel_to_sky is picking.pixel_to_sky
     assert issubclass(photometry.PhotometryError, ValueError)
     assert issubclass(photometry.PickingError, photometry.PhotometryError)
     assert issubclass(photometry.SuggestionError, photometry.PhotometryError)
     with pytest.raises(AttributeError):
-        photometry.no_such_thing  # type: ignore[attr-defined]  # noqa: B018
+        photometry.no_such_thing  # ty: ignore[missing-attribute]  # noqa: B018
 
 
 # --- check-star role in the pick session (check-star-plot ticket 01) -------------------------

@@ -21,7 +21,7 @@ API), skipped frames, stacks never scored, re-scoring upsert, and the package
 boundary (subprocess + source scan). Ticket 02's pure trend computation
 (airmass series, series extraction, plot transforms, the quality controller)
 lives in tests/test_frame_quality_trends.py; the widget layer
-(``quality_view``) in tests/test_frame_quality_widgets.py.
+(ported to ``qt/quality_view.py``) in tests/test_qt_quality_widgets.py (the GTK widget module was removed in ticket 11).
 """
 
 import io
@@ -72,10 +72,9 @@ FRAME_QUALITY_PACKAGE_DIR = Path(frame_quality.__file__).resolve().parent
 #: scan + the subprocess test below).
 PURE_FRAME_QUALITY_MODULES = ("metrics", "session", "trends")
 
-#: The WIDGET modules of the package (``import gi`` at module top, before the
-#: first ``from gi.repository`` line; lazy-exported via PEP 562
-#: ``_WIDGET_EXPORTS`` — never imported eagerly by the package ``__init__``).
-WIDGET_FRAME_QUALITY_MODULES = ("quality_view",)
+#: Since pyside6-migration ticket 11 there are NO widget modules left in this
+#: package (the GTK quality_view was deleted; the Qt port lives in
+#: seestar_controller.qt).
 
 T0 = datetime(2026, 11, 20, 22, 0, 0, tzinfo=UTC)
 
@@ -571,39 +570,25 @@ def test_frame_quality_package_imports_no_gi_no_link_no_ui():
     assert "clean" in result.stdout
 
 
-def test_frame_quality_package_source_scan_no_gi_and_module_set():
+def test_frame_quality_package_source_scan_no_toolkit_and_module_set():
+    # pyside6-migration ticket 11 deleted the GTK widget module quality_view:
+    # the package is now PURE ONLY — no gi/PySide6 import in ANY module
     for path in sorted(FRAME_QUALITY_PACKAGE_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
         assert not re.search(
             r"^\s*(import|from)\s+seestar_controller\.(link|ui|enhance)\b", source, re.MULTILINE
         ), f"{path.name} imports a widget/link package"
-        if path.stem in WIDGET_FRAME_QUALITY_MODULES:
-            # widget module: `import gi` at module top, BEFORE the first
-            # `from gi.repository` line (the gi-at-top convention)
-            lines = source.splitlines()
-            gi_import = next(
-                (i for i, line in enumerate(lines) if re.match(r"^\s*import gi\b", line)), None
-            )
-            assert gi_import is not None, f"{path.name} must import gi at module top"
-            first_repo = next(
-                (
-                    i
-                    for i, line in enumerate(lines)
-                    if re.match(r"^\s*from gi\.repository\b", line)
-                ),
-                None,
-            )
-            assert first_repo is not None, f"{path.name} must import from gi.repository"
-            assert gi_import < first_repo, f"{path.name}: import gi must precede gi.repository"
-        else:
-            assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
-                f"{path.name} imports gi"
-            )
+        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
+            f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
+        )
     modules = {path.stem for path in FRAME_QUALITY_PACKAGE_DIR.glob("*.py")}
-    assert modules == {"__init__", *PURE_FRAME_QUALITY_MODULES, *WIDGET_FRAME_QUALITY_MODULES}
-    # the widget layer is lazy-exported (PEP 562), never imported eagerly
-    assert frame_quality._WIDGET_EXPORTS == {"SessionQualityView": "quality_view"}
-    assert "SessionQualityView" in frame_quality.__all__
+    assert modules == {"__init__", *PURE_FRAME_QUALITY_MODULES}
+    # no lazy widget exports anymore (the Qt port lives in seestar_controller.qt)
+    assert not hasattr(frame_quality, "_WIDGET_EXPORTS")
+    assert "SessionQualityView" not in frame_quality.__all__
 
 
 def test_frame_quality_public_api_is_exported():
@@ -640,7 +625,8 @@ def test_frame_quality_public_api_is_exported():
         "Observer",
         "QualityController",
         "QualitySnapshot",
-        "SessionQualityView",
+        # ("SessionQualityView" was removed from __all__ in ticket 11 — the Qt
+        # port lives in seestar_controller.qt)
         "SessionTrends",
         "TrendPoint",
         "TrendWindow",
@@ -653,12 +639,7 @@ def test_frame_quality_public_api_is_exported():
         "trend_to_screen",
     ):
         assert name in frame_quality.__all__, name
-        if name in frame_quality._WIDGET_EXPORTS:
-            # lazy widget export: listed in __all__ + _WIDGET_EXPORTS, but NOT
-            # imported here (that would pull in gi — headless sandbox)
-            assert frame_quality._WIDGET_EXPORTS[name] == "quality_view"
-        else:
-            assert hasattr(frame_quality, name), name
+        assert hasattr(frame_quality, name), name
     assert frame_quality.score_frame is score_frame
     assert frame_quality.score_session is score_session
     assert frame_quality.session_quality is session_quality

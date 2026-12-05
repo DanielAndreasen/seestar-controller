@@ -89,25 +89,12 @@ Strict two-layer split (the sandbox has no GTK, see docs/wiki/assumptions.md):
   frames are skipped before measuring and recorded as
   :class:`~.run.ExcludedFrame`\\ s on the report (count + reasons, also
   persisted into ``project.json``; see :func:`~.run.format_exclusion_reasons`).
-- **Widget layer** — :mod:`.star_picker` (:class:`~.star_picker.StarPickerView`,
-  the Photometry view's image + click-to-pick + aperture overlay + role
-  selector (Target / Comp / Check — the check star is designated there and
-  persisted via store.stars on Save, check-star-plot ticket 02) + aperture
-  spins + picks list + Save picks button),
-  :mod:`.suggestions_panel` (:class:`~.suggestions_panel.SuggestionsPanel`,
-  the catalog-assist list next to the image: Search button + sort dropdown,
-  one row per suggestion with an Add button, clean error status), and
-  :mod:`.results_view` (:class:`~.results_view.ResultsPanel`, ticket 04: the
-  session chooser + Run button + progress, the per-frame measurements table
-  with outlier checkboxes, and the mag-vs-jd scatter plot on a
-  :class:`Gtk.DrawingArea` — with the check star's curve as a second series
-  and a target-minus-check toggle when the last run had a check star,
-  check-star-plot ticket 02). They import ``gi`` at
-  module top and are re-exported here **lazily** (PEP 562 ``__getattr__``), so
-  ``import seestar_controller.photometry`` never imports ``gi``.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` (see the README).
+- **Widget layer** — the PySide6 ports (``StarPickerView``,
+  ``SuggestionsPanel``, ``ResultsPanel``) live in
+  :mod:`seestar_controller.qt` (pyside6 ticket 04); the old GTK widget
+  modules were removed in ticket 11, so
+  ``import seestar_controller.photometry`` never imports ``gi`` or
+  ``PySide6``.
 
 Ticket 01 covers star picking + persistence; ticket 02 catalog assist for
 comps; ticket 03 the aperture-photometry core; ticket 04 the run/results
@@ -196,24 +183,6 @@ from .suggest import (
     default_standards_lookup,
 )
 
-#: Widget-layer names re-exported lazily (importing the module pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "ResultsPanel": "results_view",
-    "StarPickerView": "star_picker",
-    "SuggestionsPanel": "suggestions_panel",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "DB_CALL_TIMEOUT_S",
     "DEFAULT_APERTURE_RADIUS_PX",
@@ -251,8 +220,6 @@ __all__ = [
     "PickSession",
     "PickingError",
     "ProgressCallback",
-    # widget layer (lazy, imports gi):
-    "ResultsPanel",
     "RunController",
     "RunError",
     "RunListener",
@@ -263,13 +230,11 @@ __all__ = [
     "SkippedFrame",
     "StarMeasurement",
     "StarPickSpec",
-    "StarPickerView",
     "SuggestListener",
     "SuggestionController",
     "SuggestionError",
     "SuggestionSnapshot",
     "SuggestionSortMode",
-    "SuggestionsPanel",
     "aperture_systematics_frac",
     "default_standards_lookup",
     "differential_mag",

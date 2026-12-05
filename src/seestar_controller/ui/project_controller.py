@@ -5,8 +5,8 @@ split required by ``.scratch/ui-shell/spec.md``): **no ``gi`` import anywhere
 in this module** — it imports only :mod:`seestar_controller.store` (itself
 pure: no GTK, no ``link``) and :mod:`.state`, so it is fully unit-testable
 headless (see docs/wiki/assumptions.md; a subprocess test enforces the
-boundary). The widget layer (:mod:`.views` — the :class:`~.views.ProjectsView`
-widget, :mod:`.app`) imports ``gi`` at module top and is never imported by
+boundary). The widget layer (:mod:`seestar_controller.qt` — the ``ProjectsView``
+widget, :mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by
 this module or eagerly by the package ``__init__``.
 
 What lives here:

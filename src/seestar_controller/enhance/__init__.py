@@ -46,21 +46,15 @@ Strict two-layer split (the sandbox has no GTK, see docs/wiki/assumptions.md):
   the project db). All import **nothing** from ``gi`` —
   stdlib + numpy/PIL + store only — fully unit-testable headless; a
   subprocess test enforces the boundary.
-- **Widget layer** — :mod:`.viewer` (:class:`~.viewer.ImageViewer`, the
-  frame list + tone-mapped Gtk.Picture) and :mod:`.enhance_view` (ticket 03 —
-  :class:`~.enhance_view.EnhanceEditor`, the full Enhance view: frame list +
-  per-op parameter sliders on the left, before/after preview + undo/redo/reset
-  on the right). Both import ``gi`` at module top and are re-exported here
-  **lazily** (PEP 562 ``__getattr__``), so
-  ``import seestar_controller.enhance`` never imports ``gi``.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` (see the README).
+- **Widget layer** — the PySide6 ports (``ImageViewer`` / ``EnhanceEditor``)
+  live in :mod:`seestar_controller.qt` (pyside6 tickets 03); the old GTK
+  widget modules ``.viewer`` / ``.enhance_view`` were removed in ticket 11, so
+  ``import seestar_controller.enhance`` never imports ``gi`` or ``PySide6``.
 
 Ticket 01 covers loading + viewing; ticket 02 adds the pure enhancement
 pipeline (:mod:`.ops` + :mod:`.pipeline`); ticket 03 adds the editor
 controller (:mod:`.editor_controller`) + the Enhance view widget
-(:mod:`.enhance_view`); ticket 04 adds save/export/presets
+(:mod:`seestar_controller.qt`); ticket 04 adds save/export/presets
 (:mod:`.persistence` + the editor-controller methods
 :meth:`~.editor_controller.EditorController.save_preset` /
 :meth:`~.editor_controller.EditorController.save_enhanced` /
@@ -145,23 +139,6 @@ from .viewer_controller import (
     ViewerSnapshot,
 )
 
-#: Widget-layer names re-exported lazily (importing the modules pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "EnhanceEditor": "enhance_view",
-    "ImageViewer": "viewer",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ASINH_SOFTNESS",
     "BACKGROUND_METHODS",
@@ -189,11 +166,8 @@ __all__ = [
     "EditorController",
     "EditorListener",
     "EditorSnapshot",
-    # widget layer (lazy, imports gi):
-    "EnhanceEditor",
     "EnhanceError",
     "FitsImage",
-    "ImageViewer",
     "InvokeOnMain",
     "Op",
     "OpSpec",

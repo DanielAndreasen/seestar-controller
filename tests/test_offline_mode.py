@@ -9,7 +9,7 @@ docs/wiki/assumptions.md): the ``ui_harness`` conftest fixture provides the
 app-level pure controllers with a :class:`FakeDevice`, and the link layer is
 mocked to fail where relevant (a device factory that raises) — the offline
 open must still work. The widget-layer tests (banner, gated buttons) live in
-``tests/test_offline_mode_widgets.py`` and skip in the headless sandbox.
+The GTK shell's widget tests were removed in pyside6-migration ticket 11; the qt shell is covered by tests/test_qt_shell_widgets.py.
 """
 
 import pytest

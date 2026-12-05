@@ -26,7 +26,7 @@ imports, no :mod:`seestar_controller.link` imports; the pure
   (``solved`` / ``skipped`` lists). An optional ``stride`` (every Nth unsolved
   sub; default 1 = all) and ``call_store`` marshalling hook (the db-touching
   parts of each per-frame solve run through it — the app passes a
-  ``GLib.idle_add``-marshalled callable so a worker thread never touches the
+  the app's main-loop marshalling-marshalled callable so a worker thread never touches the
   thread-affine sqlite db, while the slow solve itself stays on the caller);
 - :func:`session_wcs_coverage` — the session's WCS coverage
   (``solved`` / ``total`` subs, plus the LOW-CONFIDENCE solves) as a frozen
@@ -84,7 +84,7 @@ logger = logging.getLogger(__name__)
 
 #: A store-call marshaller: runs a zero-argument callable and returns its
 #: result. ``None`` means "run directly on the calling thread". The app
-#: passes a callable that marshals onto the db-owning thread (``GLib.idle_add``
+#: passes a callable that marshals onto the db-owning thread (the app's main-loop marshalling
 #: + wait — the same pattern as the photometry/astrometry controllers), so
 #: the slow batch solve can run on a worker thread while every sqlite access
 #: stays on the db-owning thread.
@@ -485,7 +485,7 @@ def solve_session_unsolved(
       ``pixel_scale_hint=``, ``gaia_query=``, ...);
     - ``call_store`` — None (default): all store access runs on the calling
       thread (tests, or callers already on the db-owning thread). Otherwise a
-      :data:`StoreCall` marshaller (the app: ``GLib.idle_add`` + wait) — the
+      :data:`StoreCall` marshaller (the app: the app's main-loop marshalling + wait) — the
       listing reads AND the db-touching parts of each per-frame
       :func:`solve_project_frame` run through it, so the batch is safe on a
       worker thread while the slow solve itself stays on the caller (the

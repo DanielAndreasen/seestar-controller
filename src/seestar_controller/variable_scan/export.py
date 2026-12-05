@@ -4,7 +4,7 @@ variable-scan ticket 02 (:mod:`seestar_controller.variable_scan.export`).
 Pure Python: **no ``gi`` import** (a subprocess test enforces the boundary) —
 stdlib (:mod:`csv`, :mod:`os`, :mod:`tempfile`, :mod:`pathlib`) +
 :mod:`seestar_controller.store` + the sibling pure modules only. The widget
-layer (:mod:`.view`) imports ``gi`` at module top and calls into this module.
+layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and calls into this module.
 
 What lives here:
 

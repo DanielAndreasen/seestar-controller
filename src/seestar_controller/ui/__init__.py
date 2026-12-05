@@ -1,7 +1,10 @@
-"""UI shell — the GTK4/libadwaita desktop app (``.scratch/ui-shell/spec.md``).
+"""Pure UI layer — toolkit-free app controllers (``.scratch/ui-shell/spec.md``).
 
-Strict two-layer split (the sandbox has no GTK, see
-docs/wiki/assumptions.md):
+Since pyside6-migration ticket 11 removed the GTK widget layer, this package
+is PURE ONLY: every module imports neither ``gi`` nor ``PySide6`` (enforced by
+tests/test_pyside6_boundary.py). The widget layer lives in
+:mod:`seestar_controller.qt` (PySide6) and is launched with
+``seestar-controller gui``.
 
 - **Pure layer** — :mod:`.state`: app state + navigation controller
   (:class:`~.state.AppState`, the five :class:`~.state.View`\\ s, window
@@ -32,25 +35,10 @@ docs/wiki/assumptions.md):
   :func:`~.recent.load_recent` / :func:`~.recent.save_recent` /
   :func:`~.recent.record_recent`, offline-analysis ticket 03 — persisted in
   the app config dir, atomic writes, capped most-recent-first dedup by
-  path). All import **nothing** from ``gi`` — stdlib
+  path). All import **nothing** from ``gi`` or ``PySide6`` — stdlib
   only (the project controller imports only the pure
   :mod:`seestar_controller.store` and :mod:`.state`), fully unit-testable
   headless; a subprocess test enforces the boundary.
-- **Widget layer** — :mod:`.views` (the five placeholder view widgets),
-  :mod:`.settings_dialog` (the settings dialog), :mod:`.connection_panel`
-  (the header-bar connection panel, ticket 03), :mod:`.toast` +
-  :mod:`.notification_log` (the toast presenter + notification log dialog,
-  ticket 04) and :mod:`.app`
-  (:class:`~.app.SeestarApplication` / :class:`~.app.SeestarWindow`,
-  header bar + sidebar navigation, dark theme, geometry save/restore).
-  These import ``gi`` at module top and are re-exported here **lazily** (PEP
-  562 ``__getattr__``), so ``import seestar_controller.ui`` never imports
-  ``gi``.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` and launch with
-``seestar-controller gui`` or ``uv run python -m seestar_controller.ui.app``
-(see the README).
 """
 
 from .connection import (
@@ -157,39 +145,6 @@ from .state import (
     view_by_id,
 )
 
-#: Widget-layer names re-exported lazily from :mod:`.app` / :mod:`.views` /
-#: :mod:`.settings_dialog` / :mod:`.connection_panel` / :mod:`.toast` /
-#: :mod:`.notification_log` (importing them pulls in ``gi`` — only the
-#: ``gui`` entry point does).
-_WIDGET_EXPORTS = {
-    "SeestarApplication": "app",
-    "SeestarWindow": "app",
-    "apply_dark_theme": "app",
-    "run": "app",
-    "main": "app",
-    "SettingsDialog": "settings_dialog",
-    "ConnectionPanel": "connection_panel",
-    "NotificationToasts": "toast",
-    "NotificationLogDialog": "notification_log",
-    "ObserveView": "views",
-    "EnhanceView": "views",
-    "PhotometryView": "views",
-    "LightcurveView": "views",
-    "ProjectsView": "views",
-    "VIEW_CLASSES": "views",
-    "build_view": "views",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "CONNECTION_LOST_EVENT",
     "CONNECTION_SOURCE",
@@ -229,45 +184,32 @@ __all__ = [
     "STACK_EVENT",
     "STACK_FINISHED_EVENT",
     "VIEWS",
-    "VIEW_CLASSES",
     "VIEW_IDS",
     "AppMode",
     "AppState",
     "ConnectionController",
     "ConnectionListener",
-    "ConnectionPanel",
     "ConnectionSnapshot",
     "ConnectionStateError",
     "ConnectionStatus",
     "DeviceFactory",
-    "EnhanceView",
     "EventSubscribe",
     "InvokeOnMain",
-    "LightcurveView",
     "ModeController",
     "ModeListener",
     "Notification",
     "NotificationBus",
     "NotificationController",
     "NotificationListener",
-    "NotificationLogDialog",
     "NotificationSeverity",
-    "NotificationToasts",
-    "ObserveView",
-    "PhotometryView",
     "ProjectController",
     "ProjectEvent",
     "ProjectListener",
-    "ProjectsView",
     "RecentEntry",
     "RecentListener",
     "RecentProjects",
     "RecentProjectsError",
-    # widget layer (lazy, imports gi):
-    "SeestarApplication",
-    "SeestarWindow",
     "SettingsController",
-    "SettingsDialog",
     "SettingsFieldError",
     "SettingsListener",
     "SettingsValidationError",
@@ -275,8 +217,6 @@ __all__ = [
     "UnknownScopeActionError",
     "UnknownViewError",
     "View",
-    "apply_dark_theme",
-    "build_view",
     "default_device_factory",
     "default_event_subscribe",
     "default_recent_path",
@@ -285,11 +225,9 @@ __all__ = [
     "flag_settings",
     "load_recent",
     "load_state",
-    "main",
     "record_recent",
     "resolve_recent_path",
     "resolve_settings_path",
-    "run",
     "save_recent",
     "validate_comp_search_radius",
     "validate_last_project",

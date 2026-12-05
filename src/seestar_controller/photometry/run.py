@@ -7,7 +7,7 @@ docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`.measure` + the frame-quality glue
 :func:`seestar_controller.frame_quality.session.flagged_frame_reasons` only.
 No :mod:`seestar_controller.link`, no :mod:`ui`, no :mod:`enhance` imports.
-The widget layer (:mod:`.results_view`) imports ``gi``
+The widget layer (:mod:`seestar_controller.qt`) imports ``PySide6``
 at module top and is never imported by this module or eagerly by the package
 ``__init__``.
 
@@ -51,7 +51,7 @@ What lives here:
     callback (called after each frame, so a full run yields the sequence
     ``1..N``), and returning the frozen :class:`RunReport`. It is a plain
     synchronous, GTK-free method — **safe to call from a worker thread** (the
-    widget layer does exactly that, so the GLib main loop never blocks).
+    widget layer does exactly that, so the Qt main loop never blocks).
     Frame-quality ticket 03: ``excluded_frames`` selects the sub-frames to
     SKIP (never measured, never stored) — None (default) excludes the
     session's **flagged** frames
@@ -76,7 +76,7 @@ What lives here:
     :meth:`~RunController.remove_listener`) get a frozen :class:`RunSnapshot`
     on every change (run start, every progress tick, run end, exclusion
     change), marshalled through ``invoke_on_main`` (the app binds
-    ``GLib.idle_add``; the default calls directly, so tests are synchronous).
+    the app's main-loop marshalling; the default calls directly, so tests are synchronous).
 
 Conventions (documented choices):
 
@@ -581,7 +581,7 @@ class RunSnapshot:
 RunListener = Callable[[RunSnapshot], None]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget layer
-#: binds this to ``GLib.idle_add``; the default calls it directly.
+#: binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -601,7 +601,7 @@ class RunController:
       project is adopted when no explicit project is set;
     - ``invoke_on_main`` — the marshalling callable for listener notifications
       AND for store calls made from a non-db thread (the app binds
-      ``GLib.idle_add``; the default calls directly).
+      the app's main-loop marshalling; the default calls directly).
 
     Operations: :meth:`run_session` (the run), :meth:`sessions`,
     :meth:`lightcurve_points`, :meth:`set_excluded` (outlier flagging),
@@ -655,7 +655,7 @@ class RunController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     @property
@@ -840,7 +840,7 @@ class RunController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — so :meth:`run_session` is safe to call from a
         worker thread while every sqlite access stays on the db-owning thread
         (the same pattern as observing's ``SessionCapture``).

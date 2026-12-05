@@ -3,7 +3,7 @@
 This is part of the PURE layer of :mod:`seestar_controller.ui`: **no ``gi``
 import anywhere in this module** — stdlib only — so it is fully unit-testable
 headless (a subprocess test in tests/test_ui_harness.py enforces the
-boundary). The widget layer (:mod:`.app`) imports it and renders the list as
+boundary). The widget layer (:mod:`seestar_controller.qt`) imports it and renders the list as
 the app menu's "Recent projects" submenu.
 
 What lives here:

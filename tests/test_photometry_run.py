@@ -1264,21 +1264,18 @@ def test_run_module_source_scan_no_gi_no_widget_import_and_package_module_set():
     assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
         "pure module run imports gi"
     )
-    assert not re.search(r"^\s*(from|import)\s+.*(results_view|star_picker|suggestions_panel)",
-                         source, re.MULTILINE), "pure module run imports a widget module"
     assert not re.search(r"^\s*(from|import)\s+.*\b(ui|link|enhance)\b", source, re.MULTILINE), (
         "pure module run imports ui/link/enhance"
     )
     modules = {path.stem for path in PHOTOMETRY_PACKAGE_DIR.glob("*.py")}
+    # ticket 11: the GTK widget modules (star_picker / suggestions_panel /
+    # results_view) are deleted — the package is pure only
     assert modules == {
         "__init__",
         "picking",
         "suggest",
         "measure",
         "run",
-        "star_picker",
-        "suggestions_panel",
-        "results_view",
     }
 
 
@@ -1297,7 +1294,7 @@ def test_run_public_api_is_exported_from_package():
     ):
         assert name in photometry.__all__, name
         assert hasattr(photometry, name), name
-    assert "ResultsPanel" in photometry.__all__  # lazy widget export
+    assert "ResultsPanel" not in photometry.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert photometry.RunController is run_module.RunController
     assert photometry.RunError is run_module.RunError
     assert issubclass(photometry.RunError, photometry.PhotometryError)

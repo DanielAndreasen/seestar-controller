@@ -4,7 +4,7 @@
 This is a PURE module: **no ``gi`` import** (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 numpy/PIL + the sibling pure modules only. The widget layer
-(:mod:`.enhance_view`) imports ``gi`` at module top and is never imported by
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by
 this module or eagerly by the package ``__init__``.
 
 :class:`EditorController` hangs off the app-level shared
@@ -28,7 +28,7 @@ tone-mapped via :func:`~.render.render_preview`) vs
   :class:`threading.Thread` (the same pattern as the ui
   :class:`~seestar_controller.ui.connection.ConnectionController`) and its
   result is marshalled back through ``invoke_on_main`` (the app binds
-  ``GLib.idle_add``; the default calls it directly, so tests are synchronous
+  the app's main-loop marshalling; the default calls it directly, so tests are synchronous
   once :meth:`wait` joins the worker);
 - **debounced**: rapid slider moves coalesce into ONE render (latest wins) —
   a :class:`threading.Timer` of ``debounce_s`` reschedules on every change
@@ -146,7 +146,7 @@ class EditorSnapshot:
 EditorListener = Callable[[EditorSnapshot], None]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget
-#: layer binds this to ``GLib.idle_add``; the default calls it directly.
+#: layer binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 #: The render function: ``render_fn(pipeline, fits_image, max_size) -> PIL
@@ -234,7 +234,7 @@ class EditorController:
     @property
     def invoke_on_main(self) -> InvokeOnMain:
         """The marshalling callable for worker results (the widget layer binds
-        ``GLib.idle_add``; the default calls directly)."""
+        the app's main-loop marshalling; the default calls directly)."""
         return self._invoke_on_main
 
     @property
@@ -654,7 +654,7 @@ class EditorController:
 
         With the default direct ``invoke_on_main`` the result is already
         applied when :meth:`wait` returns True; with an async marshalling
-        (``GLib.idle_add``, or a queued test double) the transition is applied
+        (the app's main-loop marshalling, or a queued test double) the transition is applied
         when the main loop drains the queued callback.
         """
         deadline = None if timeout is None else time.monotonic() + timeout

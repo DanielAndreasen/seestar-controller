@@ -44,9 +44,9 @@ PURE_HR_MODULES = ("__init__", "core", "export", "isochrone", "plot")
 #: :mod:`seestar_controller.store` (the same role as gaia.overlay).
 STORE_HR_MODULES = ("controller",)
 
-#: The WIDGET modules — ``gi`` at module top, before any ``from gi.repository``
-#: import; exported lazily by the package ``__init__`` (PEP 562).
-WIDGET_HR_MODULES = ("view",)
+#: Since pyside6-migration ticket 11 there are NO widget modules left in this
+#: package (the GTK view was deleted; the Qt port lives in
+#: seestar_controller.qt).
 
 
 # --- synthetic cross-match table: injected cluster main sequence + field stars ----------------
@@ -493,8 +493,9 @@ print("clean")
 
 
 def test_every_hr_diagram_module_is_pure_and_the_public_api_is_exported():
+    # ticket 11: the GTK widget module (view) is deleted — pure/store only
     modules = {path.stem for path in HR_PACKAGE_DIR.glob("*.py")}
-    assert modules == {"__init__", *PURE_HR_MODULES, *STORE_HR_MODULES, *WIDGET_HR_MODULES}
+    assert modules == {"__init__", *PURE_HR_MODULES, *STORE_HR_MODULES}
     for name in PURE_HR_MODULES:
         source = (HR_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
@@ -525,26 +526,24 @@ def test_every_hr_diagram_module_is_pure_and_the_public_api_is_exported():
             assert match.group(1).startswith(
                 ("seestar_controller.hr_diagram", "seestar_controller.store")
             ), f"hr_diagram module {name} imports {match.group(1)}"
-    for name in WIDGET_HR_MODULES:
-        source = (HR_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
-        gi_line = re.search(r"^\s*import gi\b", source, re.MULTILINE)
-        assert gi_line is not None, f"hr_diagram widget module {name} must import gi at top"
-        first_repo = re.search(r"^\s*from gi\.repository", source, re.MULTILINE)
-        assert first_repo is not None, f"hr_diagram widget module {name} must use gi.repository"
-        assert gi_line.start() < first_repo.start(), (
-            f"hr_diagram widget module {name}: 'import gi' must come before 'from gi.repository'"
+    # no widget modules left (ticket 11): no gi/PySide6 import in ANY module
+    for path in sorted(HR_PACKAGE_DIR.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
+            f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
         )
     for name in hr.__all__:
-        if name in hr._WIDGET_EXPORTS:
-            continue  # lazy widget export: importing it needs gi (headless here)
         assert hasattr(hr, name), f"hr_diagram.__all__ name {name} missing"
-    assert hr._WIDGET_EXPORTS == {"HrDiagramView": "view"}
+    assert not hasattr(hr, "_WIDGET_EXPORTS")
     assert set(hr.__all__) == {
         "CMD", "CSV_HEADER", "DB_CALL_TIMEOUT_S", "DEFAULT_PARALLAX_SNR",
         "DEFAULT_SIGMA_CLIP", "HR", "KINDS", "MAD_TO_SIGMA",
         "MIN_MEMBERSHIP_SAMPLE", "PARSEC_ISOCHRONE_URL", "DiagramGeometry",
         "DiagramModel", "DiagramWindow", "ExportError", "HrDiagramController",
-        "HrDiagramListener", "HrDiagramSnapshot", "HrDiagramView", "HrError",
+        "HrDiagramListener", "HrDiagramSnapshot", "HrError",  # HrDiagramView removed in ticket 11
         "HrPoint", "IsochroneError", "IsochroneFetchError", "IsochronePoint",
         "Membership", "absolute_g", "abs_g_error", "cmd_points",
         "data_to_screen", "export_table_csv", "fallback_isochrone",

@@ -1,6 +1,9 @@
 """Package boundary tests for seestar_controller.gaia — the pure core must
-never import GTK (``gi``) or the widget/link/ui/enhance layers, enforced in a
-fresh subprocess like photometry's boundary test, plus a source scan."""
+never import GTK (``gi``) or PySide6, nor the widget/link/ui/enhance layers,
+enforced in a fresh subprocess like photometry's boundary test, plus a source
+scan. Since pyside6-migration ticket 11 the GTK widget module (overlay_view)
+is deleted — the package is pure only (the Qt port lives in
+``seestar_controller.qt``)."""
 
 from __future__ import annotations
 
@@ -13,9 +16,9 @@ GAIA_PACKAGE_DIR = (
     Path(__file__).resolve().parent.parent / "src" / "seestar_controller" / "gaia"
 )
 
-#: Pure modules must never import gi / link / ui / enhance; the widget module
-#: (overlay_view) is the single exception and must import gi at the top,
-#: before any ``from gi.repository`` import.
+#: Pure modules must never import gi / PySide6 / link / ui / enhance. Since
+#: ticket 11 there is no widget module left in this package (the GTK
+#: overlay_view was deleted; the Qt port lives in seestar_controller.qt).
 PURE_MODULES = {
     "__init__",
     "errors",
@@ -25,7 +28,6 @@ PURE_MODULES = {
     "persistence",
     "overlay",
 }
-WIDGET_MODULES = {"overlay_view"}
 
 
 def test_gaia_package_imports_no_gi_no_link_no_ui_no_enhance():
@@ -39,8 +41,7 @@ def test_gaia_package_imports_no_gi_no_link_no_ui_no_enhance():
         "import seestar_controller.gaia.errors;"
         "import seestar_controller.gaia.overlay;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
-        "assert 'seestar_controller.gaia.overlay_view' not in sys.modules, "
-        "'widget module imported eagerly';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
         "assert 'seestar_controller.ui' not in sys.modules, 'ui imported eagerly';"
         "assert 'seestar_controller.enhance' not in sys.modules, 'enhance imported eagerly';"
@@ -54,21 +55,15 @@ def test_gaia_package_imports_no_gi_no_link_no_ui_no_enhance():
     assert "clean" in result.stdout
 
 
-def test_gaia_modules_source_scan_no_gi_import():
+def test_gaia_modules_source_scan_no_gi_no_pyside6_import():
     for path in sorted(GAIA_PACKAGE_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if path.stem in WIDGET_MODULES:
-            gi_line = re.search(r"^\s*import gi\b", source, re.MULTILINE)
-            assert gi_line is not None, f"{path.name} must import gi at module top"
-            first_repo = re.search(r"^\s*from gi\.repository", source, re.MULTILINE)
-            assert first_repo is not None, f"{path.name} must use gi.repository"
-            assert gi_line.start() < first_repo.start(), (
-                f"{path.name}: 'import gi' must come before 'from gi.repository'"
-            )
-            continue
         assert path.stem in PURE_MODULES, f"unexpected module {path.name}"
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
         )
         assert not re.search(
             r"^\s*(import|from)\s+seestar_controller\.(link|ui|enhance)\b",
@@ -78,26 +73,24 @@ def test_gaia_modules_source_scan_no_gi_import():
 
 
 def test_gaia_package_module_set():
+    # ticket 11: the GTK widget module (overlay_view) is deleted — pure only
     modules = {path.stem for path in GAIA_PACKAGE_DIR.glob("*.py")}
-    assert modules == PURE_MODULES | WIDGET_MODULES
+    assert modules == PURE_MODULES
 
 
-def test_gaia_widget_exports_lazy():
+def test_gaia_has_no_widget_exports_since_ticket_11():
     from seestar_controller import gaia
 
-    assert gaia._WIDGET_EXPORTS == {"CrossmatchOverlayView": "overlay_view"}
-    assert "CrossmatchOverlayView" in gaia.__all__
-    # accessing the widget name must NOT happen at import time; only the
-    # attribute lookup triggers the lazy import (and needs gi):
-    assert "overlay_view" not in sys.modules or "gi" in sys.modules
+    # the GTK widget module was deleted in ticket 11: no lazy widget exports
+    # remain (the Qt port lives in seestar_controller.qt)
+    assert not hasattr(gaia, "_WIDGET_EXPORTS")
+    assert "CrossmatchOverlayView" not in gaia.__all__
 
 
 def test_gaia_public_api_is_exported_from_package():
     from seestar_controller import gaia
 
     for name in gaia.__all__:
-        if name in gaia._WIDGET_EXPORTS:
-            continue  # lazy widget export: importing it needs gi (headless here)
         assert hasattr(gaia, name), name
     for name in (
         "DetectedSource",
@@ -128,6 +121,7 @@ def test_gaia_public_api_is_exported_from_package():
         "render_stack_overlay",
         "CrossmatchController",
         "CrossmatchSnapshot",
-        "CrossmatchOverlayView",
+        # ("CrossmatchOverlayView" was removed from __all__ in ticket 11 — the
+        # Qt port lives in seestar_controller.qt)
     ):
         assert name in gaia.__all__, name

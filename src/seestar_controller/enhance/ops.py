@@ -4,7 +4,7 @@
 This is a PURE module: **no ``gi`` import** (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`numpy` only (no scipy, per the ticket's dependency rule). The widget
-layer (:mod:`.viewer`) imports ``gi`` at module top and is never imported by
+layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by
 this module or eagerly by the package ``__init__``.
 
 Every op is a **pure function** ``apply_*(img, params) -> img``:

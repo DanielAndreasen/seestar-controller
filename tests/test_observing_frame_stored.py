@@ -10,7 +10,7 @@ others), and the
 forwards it to its own frame-stored listeners **marshalled via
 ``invoke_on_main``** (the app binds ``GLib.idle_add``) and detaches the
 forwarding when the capture stops. The Projects view listens on the
-controller (widget tests: tests/test_observing_frame_stored_widgets.py) —
+controller (widget tests ported to tests/test_qt_observe_widgets.py; the GTK widget tests were removed in ticket 11) —
 this file covers the pure chain end to end: store a frame during a session
 and the event arrives, without any project reopen.
 

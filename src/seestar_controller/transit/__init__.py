@@ -26,12 +26,8 @@ Strict two-layer split (the sandbox has no GTK, see docs/wiki/assumptions.md):
   :mod:`seestar_controller.analysis` (period-analysis fold), and
   :mod:`seestar_controller.store` (project-store).
 - **Widget layer** — later tickets (the transit plot overplotted on the folded
-  lightcurve with residuals); those modules will import ``gi`` at module top
-  and be re-exported here lazily (PEP 562 ``__getattr__``), so importing this
-  package never imports ``gi``.
-
-On the desktop, PyGObject is not a pip dependency — install the system
-packages ``python3-gi gir1.2-gtk-4.0 gir1.2-adw-1`` (see the README).
+  lightcurve with residuals) would live in :mod:`seestar_controller.qt`
+  (PySide6); importing this package never imports ``gi`` or ``PySide6``.
 
 Ticket 01 covers the pure fit core: model + least-squares fit + persistence.
 """

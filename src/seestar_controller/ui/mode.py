@@ -5,8 +5,8 @@ split required by ``.scratch/ui-shell/spec.md``): **no ``gi`` import anywhere
 in this module** — it imports only the pure :mod:`.connection`,
 :mod:`.project_controller`, :mod:`.state` and :mod:`seestar_controller.store`,
 so it is fully unit-testable headless (see docs/wiki/assumptions.md; a
-subprocess test enforces the boundary). The widget layer (:mod:`.app`) imports
-``gi`` at module top and is never imported by this module.
+subprocess test enforces the boundary). The widget layer (:mod:`seestar_controller.qt`) imports
+``PySide6`` at module top and is never imported by this module.
 
 What lives here (offline-analysis issue 01 — offline mode core):
 

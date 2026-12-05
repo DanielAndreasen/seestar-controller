@@ -4,7 +4,7 @@ This is the second PURE module of :mod:`seestar_controller.ui` (the two-layer
 split required by ``.scratch/ui-shell/spec.md``): **no ``gi`` import anywhere
 in this module** — stdlib only — so it is fully unit-testable headless (the
 sandbox has no GTK, see docs/wiki/assumptions.md; a subprocess test enforces
-the boundary). The widget layer (:mod:`.settings_dialog`) imports ``gi`` at
+the boundary). The widget layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at
 module top and is never imported by this module or eagerly by the package
 ``__init__``.
 

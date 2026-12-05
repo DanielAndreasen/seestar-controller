@@ -4,7 +4,7 @@ This is a PURE module of :mod:`seestar_controller.observing`: **no ``gi``
 import, no link import** — stdlib + catalog only —
 so it is fully unit-testable headless (the sandbox has no GTK, see
 docs/wiki/assumptions.md; a subprocess test enforces the boundary). The widget
-layer (:mod:`.queue_editor`) imports ``gi`` at module top and is never imported
+layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported
 by this module or eagerly by the package ``__init__``.
 
 :class:`PlanQueueController` wraps a :class:`~.queue.PlanQueue` plus a name

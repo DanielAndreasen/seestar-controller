@@ -4,7 +4,7 @@ This is the STORE-BOUNDARY module of :mod:`seestar_controller.hr_diagram` (the
 same role as :mod:`seestar_controller.gaia.overlay`): **no ``gi`` import** —
 stdlib + numpy + PIL + :mod:`seestar_controller.store` + the sibling pure
 modules only — so it is fully unit-testable headless (a subprocess test
-enforces the boundary). The widget layer (:mod:`.view`) imports ``gi`` at
+enforces the boundary). The widget layer (:mod:`seestar_controller.qt`) imports ``PySide6`` at
 module top and is never imported by this module or eagerly by the package
 ``__init__``. No network: the isochrone fetch is injectable (``fetcher``) and
 falls back to the bundled grid on any failure, so tests never touch the
@@ -27,7 +27,7 @@ What lives here:
   + isochrone overlay, :meth:`~HrDiagramController.refresh` reloads, and
   :meth:`~HrDiagramController.export_table` writes the table CSV (reusing
   :func:`~.export.export_table_csv`). Listener notifications are marshalled
-  through ``invoke_on_main`` (the app binds ``GLib.idle_add``).
+  through ``invoke_on_main`` (the app binds the app's main-loop marshalling).
 
 Threading / sqlite thread-affinity: like the other shared controllers, every
 STORE call goes through :meth:`HrDiagramController._call_store` (direct on
@@ -109,7 +109,7 @@ DEFAULT_HI_PERCENTILE = 99.5
 HrDiagramListener = Callable[["HrDiagramSnapshot"], None]
 
 #: The marshalling callable for listener notifications (the app binds
-#: ``GLib.idle_add``; the default calls directly).
+#: the app's main-loop marshalling; the default calls directly).
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -249,7 +249,7 @@ class HrDiagramController:
       has a persisted cross-match table;
     - ``invoke_on_main`` — the marshalling callable for listener
       notifications AND for store calls made from a non-db thread (the app
-      binds ``GLib.idle_add``; the default calls directly);
+      binds the app's main-loop marshalling; the default calls directly);
     - ``isochrone_fetcher`` — the optional isochrone fetch callable
       (``fetcher(url=..., params=..., timeout=...)``); None uses the module
       default (tests inject a raising fetcher -> the bundled fallback grid,
@@ -322,7 +322,7 @@ class HrDiagramController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     def set_project(self, project: Project | None) -> None:
@@ -651,7 +651,7 @@ class HrDiagramController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as the other shared
         controllers.
 

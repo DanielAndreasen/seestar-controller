@@ -38,7 +38,7 @@ Covers (``.scratch/sub-frames/issues/02-solve-crossmatch-subs.md``):
 
 The widget tests (Solve button sensitive on an open sub, the star-picker
 list shows the sub, the H-R dropdown lists the cross-matched sub) live in
-tests/test_sub_frames_analysis_widgets.py and skip without ``gi``.
+the ported qt widget suites (tests/test_qt_enhance_widgets.py, test_qt_astrometry_widgets.py, test_qt_photometry_widgets.py, test_qt_hr_diagram_widgets.py); the GTK widget tests were removed in ticket 11.
 """
 
 from __future__ import annotations

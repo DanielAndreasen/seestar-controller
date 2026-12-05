@@ -580,15 +580,16 @@ def test_periodogram_module_imports_no_gi_no_link_no_ui_no_photometry_no_enhance
 def test_periodogram_source_has_no_forbidden_imports_and_the_package_lists_it():
     source = (ANALYSIS_PACKAGE_DIR / "periodogram.py").read_text(encoding="utf-8")
     forbidden = re.compile(
-        r"^\s*(import|from)\s+(gi\b|seestar_controller\.(gi|ui|link|photometry|enhance)\b)",
+        r"^\s*(import|from)\s+(gi\b|PySide6\b|seestar_controller\.(gi|ui|link|photometry|enhance)\b)",
         re.MULTILINE,
     )
     assert not forbidden.search(source), "periodogram.py imports a forbidden module"
     assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE)
     modules = {path.stem for path in ANALYSIS_PACKAGE_DIR.glob("*.py")}
+    # ticket 11: the GTK widget modules (lightcurve_view / period_view) are
+    # deleted — the package is pure only
     assert modules == {
         "__init__", "lightcurve", "periodogram", "fold", "export",
-        "lightcurve_view", "period_view",
     }
     assert periodogram_module.PeriodogramError is PeriodogramError
 

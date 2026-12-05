@@ -62,9 +62,10 @@ inside the functions that need them, and the local astrometry.net
   annotated export, following the shared viewer controller) and
   :class:`~.controller.DriftController` (the session drift plot's data).
 
-The widget layer (:mod:`.view` — :class:`~.view.SolvePanel` /
-:class:`~.view.DriftPlotView`) imports ``gi`` at module top and is re-exported
-lazily (PEP 562 ``__getattr__``), never eagerly.
+The widget layer (``SolvePanel`` / ``DriftPlotView``) lives in
+:mod:`seestar_controller.qt` (PySide6, pyside6 ticket 05/10) and imports
+``PySide6`` at module top; the old GTK :mod:`.view` was removed in ticket 11,
+so nothing here is re-exported lazily anymore.
 
 Typical flow::
 
@@ -162,21 +163,6 @@ from .wcs import (
     write_wcs_to_fits,
 )
 
-_WIDGET_EXPORTS = {
-    "DriftPlotView": "view",
-    "SolvePanel": "view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ARCSEC_PER_DEG",
     "DB_CALL_TIMEOUT_S",
@@ -204,7 +190,6 @@ __all__ = [
     "AstrometryError",
     "DriftController",
     "DriftError",
-    "DriftPlotView",
     "DriftPoint",
     "DriftSeries",
     "DriftSnapshot",
@@ -216,7 +201,6 @@ __all__ = [
     "SkippedSolve",
     "SolveController",
     "SolveError",
-    "SolvePanel",
     "SolveProgressCallback",
     "SolveResult",
     "SolveSnapshot",

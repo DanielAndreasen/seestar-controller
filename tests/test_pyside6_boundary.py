@@ -1,8 +1,9 @@
 """Toolkit-boundary test for the pyside6-migration: every PURE module of
-seestar_controller must import neither ``gi`` (the legacy GTK toolkit) nor
-``PySide6`` (the new Qt toolkit). Only the widget modules may — the GTK
-widget files (listed in pyproject's ty override) and everything under
-``seestar_controller/qt/``.
+seestar_controller must import neither ``gi`` (the removed GTK toolkit) nor
+``PySide6`` (the Qt toolkit). Only the widget modules under
+``seestar_controller/qt/`` may import ``PySide6`` — and after ticket 11 NO
+module anywhere in ``src/`` may import ``gi`` at all (the GTK widget layer was
+deleted).
 
 Enforced two ways, like the per-package boundary tests
 (test_report_boundary.py, test_astrometry_boundary.py, …):
@@ -10,10 +11,10 @@ Enforced two ways, like the per-package boundary tests
 1. a fresh subprocess imports EVERY pure module (all of
    ``src/seestar_controller`` except the widget allowlist) and asserts
    neither ``gi`` nor ``PySide6`` ever lands in ``sys.modules``;
-2. a source scan: any ``import gi`` / ``from gi`` / ``import PySide6`` /
-   ``from PySide6`` in a src file must be in the widget allowlist (the
-   pyproject ty-override src entries — the GTK widget modules — plus the
-   whole ``qt/`` package).
+2. a source scan: any ``import gi`` / ``from gi`` in a src file fails the
+   suite outright (GTK is gone), and any ``import PySide6`` /
+   ``from PySide6`` must be in the widget allowlist (the pyproject
+   ty-override src entries — the whole ``qt/`` package).
 """
 
 from __future__ import annotations
@@ -32,11 +33,16 @@ TOOLKIT_IMPORT = re.compile(
     r"^\s*(import|from)\s+(gi\b|PySide6\b)", re.MULTILINE
 )
 
+#: GTK import pattern — after ticket 11 NO src file may match this at all.
+GI_IMPORT = re.compile(r"^\s*(import|from)\s+gi\b", re.MULTILINE)
+
 
 def _widget_allowlist() -> set[str]:
-    """The widget modules allowed to import a toolkit: the src entries of
-    pyproject's ``[[tool.ty.overrides]]`` include list (the GTK widget
-    modules + the qt package) — read from pyproject so the two never drift.
+    """The widget modules allowed to import PySide6: the src entries of
+    pyproject's ``[[tool.ty.overrides]]`` include list — read from pyproject
+    so the two never drift. Since ticket 11 these are exactly the modules
+    under ``qt/`` (the GTK widget entries were removed together with the GTK
+    widget modules).
     """
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
     allowed = set()
@@ -92,6 +98,16 @@ def test_every_pure_module_imports_neither_gi_nor_pyside6():
     assert "clean" in result.stdout
 
 
+def test_no_gi_import_remains_anywhere_in_src():
+    """Ticket 11: the GTK widget layer is deleted — no ``import gi`` /
+    ``from gi`` may remain in ANY src file (widget allowlist included)."""
+    offenders = []
+    for path in sorted(SRC_DIR.rglob("*.py")):
+        if GI_IMPORT.search(path.read_text(encoding="utf-8")):
+            offenders.append(_src_rel(path))
+    assert not offenders, f"gi imports remain in src (GTK was removed in ticket 11): {offenders}"
+
+
 def test_source_scan_toolkit_imports_only_in_widget_modules():
     allowed = _widget_allowlist()
     offenders = []
@@ -103,12 +119,13 @@ def test_source_scan_toolkit_imports_only_in_widget_modules():
     assert not offenders, f"pure modules importing a GUI toolkit: {offenders}"
 
 
-def test_widget_allowlist_covers_qt_package_and_gtk_widgets():
-    """Sanity: the allowlist is non-empty and contains both widget layers."""
+def test_widget_allowlist_is_exactly_the_qt_package():
+    """Sanity: since ticket 11 the only widget layer is ``qt/`` — the
+    allowlist is non-empty, covers exactly the qt package, and contains no
+    GTK widget files."""
     allowed = _widget_allowlist()
-    assert any(rel.startswith("qt/") for rel in allowed)
-    assert "ui/app.py" in allowed  # the GTK shell
-    assert "observing/observe_view.py" in allowed  # GTK observe view
+    qt_files = {p.relative_to(SRC_DIR).as_posix() for p in (SRC_DIR / "qt").rglob("*.py")}
+    assert allowed == qt_files
     # pure modules are NOT in the allowlist
     assert "observing/queue.py" not in allowed
     assert "ui/state.py" not in allowed

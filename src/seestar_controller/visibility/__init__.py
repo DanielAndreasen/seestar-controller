@@ -35,11 +35,12 @@ Modules:
 - :mod:`.render` (ticket 02) — :func:`~.render.render_timeline_png`: the model
   rendered to PNG bytes with matplotlib's Agg backend (no pyplot, no display).
 
-**Widget layer** (ticket 02): :mod:`.timeline_view` —
-:class:`~.timeline_view.VisibilityView`, the night-timeline view (plot +
-suggested order + Apply + Export PNG). It imports ``gi`` at module top and is
-re-exported here **lazily** (PEP 562 ``__getattr__``), so
-``import seestar_controller.visibility`` never imports ``gi``.
+**Widget layer** (ticket 02): ``VisibilityView``, the night-timeline view
+(plot + suggested order + Apply + Export PNG), lives in
+:mod:`seestar_controller.qt` (PySide6, pyside6 ticket 10); the old GTK
+:mod:`.timeline_view` was removed in ticket 11, so
+``import seestar_controller.visibility`` never imports ``gi`` or
+``PySide6``.
 """
 
 from .planner import (
@@ -97,22 +98,6 @@ from .timeline import (
     suggested_labels,
 )
 
-#: Widget-layer names re-exported lazily (importing the module pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "VisibilityView": "timeline_view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ASTRO_TWILIGHT_ALT_DEG",
     "DEFAULT_DPI",
@@ -146,8 +131,6 @@ __all__ = [
     "TimelineModel",
     "TwilightTimes",
     "VisibilityError",
-    # widget layer (lazy, imports gi):
-    "VisibilityView",
     "altitude_curves",
     "apply_order",
     "axis_hours",

@@ -13,22 +13,9 @@ Subcommands:
   inside this subcommand, so the CLI works on machines without the ``gui``
   extra. The ``gui`` extra is pure pip — PySide6 ships official manylinux
   wheels covering CPython 3.14 — so ``uv sync --extra gui`` needs no system
-  packages and no source build (pyside6-migration, .scratch/pyside6-migration).
-- ``seestar-controller gui-gtk`` — launch the LEGACY GTK4/libadwaita desktop
-  app (``seestar_controller.ui.app``), kept until the follow-up migration
-  tickets port the remaining views. The ``gi`` import happens lazily inside
-  this subcommand. Since the Python 3.14 bump the system PyGObject
-  (cp312-only) no longer loads in the 3.14 venv; get a working ``gi`` for
-  3.14 via one of (see docs/wiki/dependency-upgrade.md, issue-06 entry,
-  2026-11-21):
-
-  - system python3 is 3.14: ``sudo apt install python3-gi gir1.2-gtk-4.0
-    gir1.2-adw-1`` then ``uv venv --system-site-packages --clear .venv &&
-    uv sync``;
-  - otherwise: ``sudo apt install build-essential pkg-config
-    libgirepository-2.0-dev libcairo2-dev`` then ``uv pip install
-    --python .venv/bin/python pygobject pycairo`` (builds PyGObject from
-    source into the venv; there is no cp314 wheel on PyPI).
+  packages and no source build (pyside6-migration, .scratch/pyside6-migration;
+  the legacy GTK4/libadwaita layer and its ``gui-gtk`` subcommand were removed
+  in ticket 11).
 
 Also runnable as ``uv run python -m seestar_controller ...``.
 """
@@ -98,21 +85,6 @@ def build_parser() -> argparse.ArgumentParser:
             "headless `uv sync` and the rest of the CLI are unaffected."
         ),
     )
-    sub.add_parser(
-        "gui-gtk",
-        help="launch the legacy GTK4/libadwaita desktop app (until the migration completes)",
-        description=(
-            "Launch the LEGACY GTK4/libadwaita desktop app "
-            "(seestar_controller.ui.app), kept until the pyside6-migration "
-            "follow-up tickets port the remaining views. Needs a PyGObject "
-            "(gi) built for the venv's Python 3.14: either the system packages "
-            "python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 on a 3.14 system python + "
-            "`uv venv --system-site-packages --clear .venv && uv sync`, or a "
-            "source build (`uv pip install --python .venv/bin/python pygobject "
-            "pycairo`; no cp314 wheel on PyPI). See "
-            "docs/wiki/dependency-upgrade.md (issue-06 entry, 2026-11-21)."
-        ),
-    )
     return parser
 
 
@@ -178,49 +150,6 @@ def _cmd_gui() -> int:
     return gui_main()
 
 
-def _gui_missing_gi_message(exc: BaseException) -> str:
-    """Clean, actionable error for `gui` when no 3.14-built PyGObject is found.
-
-    Names the chosen fix (docs/wiki/dependency-upgrade.md, issue-06 entry,
-    2026-11-21): system packages on a 3.14 system python + system-site-packages
-    venv, else a PyGObject source build into the venv (no cp314 wheel exists
-    on PyPI; the `gui` extra is now PySide6 and no longer installs PyGObject —
-    this message serves the legacy `gui-gtk` subcommand).
-    """
-    return (
-        "error: the legacy GTK GUI needs PyGObject (`gi`) built for this "
-        "venv's Python 3.14 — the system PyGObject is cp312-only and cannot "
-        f"load here ({exc}). Fix, cheapest first "
-        "(docs/wiki/dependency-upgrade.md, issue-06 entry, 2026-11-21):\n"
-        "  A) system python3 is 3.14:\n"
-        "       sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1\n"
-        "       uv venv --system-site-packages --clear .venv && uv sync\n"
-        "  B) otherwise (no cp314 wheel on PyPI — PyGObject is sdist-only):\n"
-        "       sudo apt install build-essential pkg-config "
-        "libgirepository-2.0-dev libcairo2-dev\n"
-        "       uv pip install --python .venv/bin/python pygobject pycairo\n"
-        "PyGObject is never a hard dependency, so headless `uv sync` and the "
-        "rest of the CLI are unaffected. The PySide6 shell (`gui`) needs "
-        "neither: `uv sync --extra gui`."
-    )
-
-
-def _cmd_gui_gtk() -> int:
-    """Launch the legacy GTK4/libadwaita GUI.
-
-    The ``gi`` import happens here (lazily), so the rest of the CLI works on
-    machines without GTK — headless sandboxes, CI. Without a 3.14-built
-    PyGObject this fails cleanly with an actionable message instead of a
-    traceback.
-    """
-    try:
-        from .ui.app import main as gui_main
-    except (ImportError, ValueError) as exc:
-        print(_gui_missing_gi_message(exc), file=sys.stderr)
-        return 1
-    return gui_main()
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -231,8 +160,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "gui":
         return _cmd_gui()
-    if args.command == "gui-gtk":
-        return _cmd_gui_gtk()
     parser.print_help()
     return 0
 

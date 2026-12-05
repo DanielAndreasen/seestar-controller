@@ -1,10 +1,10 @@
 """Package boundary tests for seestar_controller.astrometry — the pure core
-must never import GTK (``gi``) or the widget/link/ui/enhance/photometry
-layers, and must stay astropy/photutils/matplotlib-free at import time
-(those are lazy inside functions), enforced in a fresh subprocess plus a
-source scan. The single widget module (``view``) must import ``gi`` at the
-top, before any ``from gi.repository`` import, and is exported lazily via
-PEP 562."""
+must never import GTK (``gi``) or PySide6, nor the
+widget/link/ui/enhance/photometry layers, and must stay
+astropy/photutils/matplotlib-free at import time (those are lazy inside
+functions), enforced in a fresh subprocess plus a source scan. Since
+pyside6-migration ticket 11 the GTK widget module (``view``) is deleted —
+the package is pure only (the Qt ports live in ``seestar_controller.qt``)."""
 
 from __future__ import annotations
 
@@ -17,9 +17,10 @@ ASTROMETRY_PACKAGE_DIR = (
     Path(__file__).resolve().parent.parent / "src" / "seestar_controller" / "astrometry"
 )
 
-#: Pure modules must never import gi / link / ui / enhance / photometry; the
-#: widget module (view) is the single exception and must import gi at the
-#: top, before any ``from gi.repository`` import.
+#: Pure modules must never import gi / PySide6 / link / ui / enhance /
+#: photometry. Since ticket 11 there is no widget module left in this
+#: package (the GTK ``view`` was deleted; the Qt ports live in
+#: ``seestar_controller.qt``).
 PURE_MODULES = {
     "__init__",
     "annotate",
@@ -32,7 +33,6 @@ PURE_MODULES = {
     "session",
     "wcs",
 }
-WIDGET_MODULES = {"view"}
 
 
 def test_astrometry_package_imports_no_gi_no_link_no_ui_no_astropy():
@@ -49,8 +49,7 @@ def test_astrometry_package_imports_no_gi_no_link_no_ui_no_astropy():
         "import seestar_controller.astrometry.plot;"
         "import seestar_controller.astrometry.controller;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
-        "assert 'seestar_controller.astrometry.view' not in sys.modules, "
-        "'widget module imported eagerly';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
         "assert 'seestar_controller.ui' not in sys.modules, 'ui imported eagerly';"
         "assert 'seestar_controller.enhance' not in sys.modules, 'enhance imported eagerly';"
@@ -67,21 +66,15 @@ def test_astrometry_package_imports_no_gi_no_link_no_ui_no_astropy():
     assert "clean" in result.stdout
 
 
-def test_astrometry_modules_source_scan_no_gi_import():
+def test_astrometry_modules_source_scan_no_gi_no_pyside6_import():
     for path in sorted(ASTROMETRY_PACKAGE_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if path.stem in WIDGET_MODULES:
-            gi_line = re.search(r"^\s*import gi\b", source, re.MULTILINE)
-            assert gi_line is not None, f"{path.name} must import gi at module top"
-            first_repo = re.search(r"^\s*from gi\.repository", source, re.MULTILINE)
-            assert first_repo is not None, f"{path.name} must use gi.repository"
-            assert gi_line.start() < first_repo.start(), (
-                f"{path.name}: 'import gi' must come before 'from gi.repository'"
-            )
-            continue
         assert path.stem in PURE_MODULES, f"unexpected module {path.name}"
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
         )
         assert not re.search(
             r"^\s*(import|from)\s+seestar_controller\.(link|ui|enhance|photometry)\b",
@@ -96,27 +89,25 @@ def test_astrometry_modules_source_scan_no_gi_import():
 
 
 def test_astrometry_package_module_set():
+    # ticket 11: the GTK widget module (view) is deleted — pure modules only
     modules = {path.stem for path in ASTROMETRY_PACKAGE_DIR.glob("*.py")}
-    assert modules == PURE_MODULES | WIDGET_MODULES
+    assert modules == PURE_MODULES
 
 
-def test_astrometry_widget_exports_lazy():
+def test_astrometry_has_no_widget_exports_since_ticket_11():
     from seestar_controller import astrometry
 
-    assert astrometry._WIDGET_EXPORTS == {"DriftPlotView": "view", "SolvePanel": "view"}
-    for name in astrometry._WIDGET_EXPORTS:
-        assert name in astrometry.__all__, name
-    # accessing the widget names must NOT happen at import time; only the
-    # attribute lookup triggers the lazy import (and needs gi):
-    assert "seestar_controller.astrometry.view" not in sys.modules or "gi" in sys.modules
+    # the GTK widget module was deleted in ticket 11: no lazy widget exports
+    # remain (the Qt ports live in seestar_controller.qt)
+    assert not hasattr(astrometry, "_WIDGET_EXPORTS")
+    assert "SolvePanel" not in astrometry.__all__
+    assert "DriftPlotView" not in astrometry.__all__
 
 
 def test_astrometry_public_api_is_exported_from_package():
     from seestar_controller import astrometry
 
     for name in astrometry.__all__:
-        if name in astrometry._WIDGET_EXPORTS:
-            continue  # lazy widget export: importing it needs gi (headless here)
         assert hasattr(astrometry, name), name
     for name in (
         "AstrometryError",
@@ -170,8 +161,8 @@ def test_astrometry_public_api_is_exported_from_package():
         "DriftController",
         "DriftSnapshot",
         "DB_CALL_TIMEOUT_S",
-        "DriftPlotView",
-        "SolvePanel",
+        # (the GTK widget names DriftPlotView / SolvePanel were removed from
+        # __all__ in ticket 11 — the Qt ports live in seestar_controller.qt)
         # issue 10: batch plate-solve of a session's unsolved subs
         "SessionSolveReport",
         "SessionWcsCoverage",

@@ -6,7 +6,7 @@ docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`numpy` + :mod:`seestar_controller.store` only. The one heavy third-party
 import, :mod:`astropy.io.fits`, is lazy inside :func:`load_fits` — the same
 pattern as :mod:`seestar_controller.store.frames`. The widget layer
-(:mod:`.viewer`) imports ``gi`` at module top and is never imported by this
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by this
 module or eagerly by the package ``__init__``.
 
 What lives here:

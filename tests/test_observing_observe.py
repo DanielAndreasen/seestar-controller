@@ -911,10 +911,12 @@ def test_observe_names_are_lazy_exports_of_the_package():
         assert getattr(observing, name) is getattr(observe_controller, name)
     assert observing._EXECUTOR_EXPORTS["ObserveController"] == "observe_controller"
     assert observing._EXECUTOR_EXPORTS["StaleSessionError"] == "observe_controller"
-    assert observing._WIDGET_EXPORTS["ObserveView"] == "observe_view"
-    assert observing._WIDGET_EXPORTS["StaleSessionDialog"] == "stale_session_dialog"
-    assert "ObserveView" in observing.__all__
-    assert "StaleSessionDialog" in observing.__all__
+    # ticket 11: the GTK widget modules (observe_view, stale_session_dialog,
+    # …) were deleted — no widget exports remain (Qt ports live in
+    # seestar_controller.qt)
+    assert not hasattr(observing, "_WIDGET_EXPORTS")
+    assert "ObserveView" not in observing.__all__
+    assert "StaleSessionDialog" not in observing.__all__
 
 
 def test_observe_controller_module_imports_no_gi_and_the_package_stays_lazy():

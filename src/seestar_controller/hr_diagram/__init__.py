@@ -44,10 +44,9 @@ Modules:
   controller reading the cross-match table + isochrone params + stack image
   from the store (via ``_call_store`` marshalling) and computing the
   CMD/H-R points + overlay;
-- :mod:`.view` — ticket 03 (the WIDGET module): :class:`~.view.HrDiagramView`,
-  exported LAZILY (PEP 562, see :data:`_WIDGET_EXPORTS`) — it imports ``gi``
-  at module top, so ``import seestar_controller.hr_diagram`` never imports
-  GTK.
+- **Widget layer** — ``HrDiagramView`` lives in :mod:`seestar_controller.qt`
+  (PySide6, pyside6 ticket 09); the old GTK :mod:`.view` was removed in
+  ticket 11, so ``import seestar_controller.hr_diagram`` never imports GTK.
 """
 
 from .controller import (
@@ -106,23 +105,6 @@ from .plot import (
     zoom_window_at,
 )
 
-#: The widget exports, mapped to their module — resolved LAZILY via the
-#: module-level ``__getattr__`` (PEP 562), so importing this package never
-#: imports ``gi`` (the widget module imports it at its top).
-_WIDGET_EXPORTS = {
-    "HrDiagramView": "view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "CMD",
     "CSV_HEADER",
@@ -141,7 +123,6 @@ __all__ = [
     "HrDiagramController",
     "HrDiagramListener",
     "HrDiagramSnapshot",
-    "HrDiagramView",
     "HrError",
     "HrPoint",
     "IsochroneError",

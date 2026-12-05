@@ -100,28 +100,22 @@ def test_moving_objects_package_imports_no_gi_no_link_no_ui_no_enhance():
     assert "clean" in result.stdout
 
 
-#: Pure modules must never import gi / link / ui / enhance; the widget module
-#: (overlay_view) is the single exception and must import gi at the top,
-#: before any ``from gi.repository`` import.
+#: Pure modules must never import gi / PySide6 / link / ui / enhance. Since
+#: pyside6-migration ticket 11 there is no widget module left in this
+#: package (the GTK overlay_view was deleted; the Qt port lives in
+#: seestar_controller.qt).
 PURE_MODULES = {"__init__", "errors", "detect", "link", "flag", "persist", "mpc", "overlay"}
-WIDGET_MODULES = {"overlay_view"}
 
 
-def test_moving_objects_modules_source_scan_no_gi_import():
+def test_moving_objects_modules_source_scan_no_gi_no_pyside6_import():
     for path in sorted(MO_PACKAGE_DIR.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if path.stem in WIDGET_MODULES:
-            gi_line = re.search(r"^\s*import gi\b", source, re.MULTILINE)
-            assert gi_line is not None, f"{path.name} must import gi at module top"
-            first_repo = re.search(r"^\s*from gi\.repository", source, re.MULTILINE)
-            assert first_repo is not None, f"{path.name} must use gi.repository"
-            assert gi_line.start() < first_repo.start(), (
-                f"{path.name}: 'import gi' must come before 'from gi.repository'"
-            )
-            continue
         assert path.stem in PURE_MODULES, f"unexpected module {path.name}"
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
         )
         assert not re.search(
             r"^\s*(import|from)\s+seestar_controller\.(link|ui|enhance)\b",
@@ -131,26 +125,24 @@ def test_moving_objects_modules_source_scan_no_gi_import():
 
 
 def test_moving_objects_package_module_set():
+    # ticket 11: the GTK widget module (overlay_view) is deleted — pure only
     modules = {path.stem for path in MO_PACKAGE_DIR.glob("*.py")}
-    assert modules == PURE_MODULES | WIDGET_MODULES
+    assert modules == PURE_MODULES
 
 
-def test_moving_objects_widget_exports_lazy():
+def test_moving_objects_has_no_widget_exports_since_ticket_11():
     from seestar_controller import moving_objects
 
-    assert moving_objects._WIDGET_EXPORTS == {"MoverOverlayView": "overlay_view"}
-    assert "MoverOverlayView" in moving_objects.__all__
-    # accessing the widget name must NOT happen at import time; only the
-    # attribute lookup triggers the lazy import (and needs gi):
-    assert "overlay_view" not in sys.modules or "gi" in sys.modules
+    # the GTK widget module was deleted in ticket 11: no lazy widget exports
+    # remain (the Qt port lives in seestar_controller.qt)
+    assert not hasattr(moving_objects, "_WIDGET_EXPORTS")
+    assert "MoverOverlayView" not in moving_objects.__all__
 
 
 def test_moving_objects_public_api_is_exported_from_package():
     from seestar_controller import moving_objects
 
     for name in moving_objects.__all__:
-        if name in moving_objects._WIDGET_EXPORTS:
-            continue  # lazy widget export: importing it needs gi (headless here)
         assert hasattr(moving_objects, name), name
     for name in (
         "Detection",

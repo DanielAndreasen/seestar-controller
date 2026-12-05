@@ -6,8 +6,8 @@ docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`numpy` + :mod:`seestar_controller.store` + :mod:`seestar_controller.catalog`
 only. The one heavy third-party import, :mod:`astropy.wcs`, is lazy inside the
 WCS helpers — the same pattern as :mod:`seestar_controller.enhance.fits_io`
-uses for :mod:`astropy.io.fits`. The widget layer (:mod:`.star_picker`) imports
-``gi`` at module top and is never imported by this module or eagerly by the
+uses for :mod:`astropy.io.fits`. The widget layer (:mod:`seestar_controller.qt`) imports
+``PySide6`` at module top and is never imported by this module or eagerly by the
 package ``__init__``.
 
 What lives here:

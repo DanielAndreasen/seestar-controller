@@ -68,8 +68,9 @@ Modules:
 - :mod:`.overlay` — :func:`~.overlay.tonemap_gray`,
   :func:`~.overlay.render_frame_overlay`, :class:`~.overlay.MoverSnapshot`,
   :class:`~.overlay.MoverController`;
-- :mod:`.overlay_view` — the WIDGET layer (imports ``gi`` at module top,
-  re-exported lazily below): :class:`~.overlay_view.MoverOverlayView`.
+- **Widget layer** — ``MoverOverlayView`` lives in
+  :mod:`seestar_controller.qt` (PySide6, pyside6 ticket 08); the old GTK
+  :mod:`.overlay_view` was removed in ticket 11.
 """
 
 from .detect import (
@@ -131,22 +132,6 @@ from .persist import (
     tracks_path,
 )
 
-#: Widget-layer names re-exported lazily (importing the modules pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "MoverOverlayView": "overlay_view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "DEFAULT_FWHM_PX",
     "DEFAULT_MAX_MOTION_PX",
@@ -165,8 +150,6 @@ __all__ = [
     "InvokeOnMain",
     "MoverController",
     "MoverListener",
-    # widget layer (lazy, imports gi):
-    "MoverOverlayView",
     "MoverReport",
     "MoverSnapshot",
     "MovingObjectsError",

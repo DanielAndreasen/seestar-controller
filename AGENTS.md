@@ -20,11 +20,11 @@ A pre-commit hook runs both automatically. Install once per clone: `uv tool inst
 
 ## Running tests
 
-- Default (full suite, parallel — pytest-xdist is in the dev group and verified reliable: identical pass/fail set across repeated `-n auto` runs, no shared global state, no network, gi-gated suites skip identically): `uv run pytest -q -n auto`
+- Default (full suite, parallel — pytest-xdist is in the dev group and verified reliable: identical pass/fail set across repeated `-n auto` runs, no shared global state, no network, PySide6-gated widget suites skip identically): `uv run pytest -q -n auto`
 - Serial full suite (same tests, ~2.5 min): `uv run pytest -q`
 - Fast loop (deselects only the 7 `@pytest.mark.slow` integration-style tests; the full suite always runs them): `uv run pytest -q -n auto -m "not slow"`
 - Slowest-test report: `uv run pytest -q -n auto --durations=20`
-- Known pre-existing failures are environment-dependent (see the "Known pre-existing test failures" section of `docs/wiki/dependency-upgrade.md`): without gi, the widget suites skip via `pytest.importorskip("gi")` and two pure tests fail; with a working gi the widget suites run and their failures are the known app/test bugs tracked as root causes in `.scratch/app-improvement/issues/` 01-04/09-11. Do not "fix" any of them by weakening tests. Test-only I/O shims (fsync no-op + `PRAGMA synchronous=OFF`) live in `tests/conftest.py` — see the issue-05 section of `docs/wiki/dependency-upgrade.md` for why they are safe.
+- Known pre-existing failures are environment-dependent (see the "Known pre-existing test failures" section of `docs/wiki/dependency-upgrade.md`, now historical): since pyside6-migration ticket 11 removed GTK entirely, no `gi` import remains in `src/`, the gi-gated widget suites are deleted (their PySide6 ports skip via `pytest.importorskip("PySide6")` without the `gui` extra), and the full suite is green in a plain `uv sync` venv with no deselects. Do not "fix" failures by weakening tests. Test-only I/O shims (fsync no-op + `PRAGMA synchronous=OFF`) live in `tests/conftest.py` — see the issue-05 section of `docs/wiki/dependency-upgrade.md` for why they are safe.
 
 ## Subagent parallelism
 

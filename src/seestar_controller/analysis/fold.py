@@ -6,7 +6,7 @@ docs/wiki/assumptions.md; a subprocess test enforces the boundary) — stdlib +
 :mod:`seestar_controller.store` + the sibling pure modules
 :mod:`.lightcurve` / :mod:`.periodogram` only. No :mod:`seestar_controller.link`,
 no :mod:`ui`, no :mod:`photometry`, no :mod:`enhance` imports. The widget layer
-(:mod:`.period_view`) imports ``gi`` at module top and is never imported by
+(:mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is never imported by
 this module or eagerly by the package ``__init__``.
 
 What lives here:
@@ -49,7 +49,7 @@ What lives here:
   (:meth:`~PeriodController.add_listener` /
   :meth:`~PeriodController.remove_listener`) get a frozen
   :class:`PeriodSnapshot` on every change, marshalled through
-  ``invoke_on_main`` (the app binds ``GLib.idle_add``; the default calls
+  ``invoke_on_main`` (the app binds the app's main-loop marshalling; the default calls
   directly, so tests are synchronous).
 
 Conventions (documented choices):
@@ -411,7 +411,7 @@ class PeriodController:
       controller (ignored when ``lightcurve_controller`` is given);
     - ``invoke_on_main`` — the marshalling callable for listener notifications
       AND for store calls made from a non-db thread (the app binds
-      ``GLib.idle_add``; the default calls directly);
+      the app's main-loop marshalling; the default calls directly);
     - ``top_n`` — how many peaks :meth:`compute_periodogram` keeps (default
       :data:`~seestar_controller.analysis.periodogram.DEFAULT_TOP_N`).
 
@@ -467,7 +467,7 @@ class PeriodController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     @property
@@ -762,7 +762,7 @@ class PeriodController:
 
         When already on the db-owning thread (or when no db thread was
         captured), ``fn`` runs directly. Otherwise it is marshalled through
-        ``invoke_on_main`` (the app: ``GLib.idle_add``) and the calling thread
+        ``invoke_on_main`` (the app: the app's main-loop marshalling) and the calling thread
         waits for the result — the same pattern as
         :class:`~seestar_controller.analysis.lightcurve.LightcurveController`.
 

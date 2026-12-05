@@ -7,8 +7,8 @@ sandbox has no GTK, see docs/wiki/assumptions.md; a subprocess test enforces
 the boundary). Like :mod:`.connection`, this module also does **not** import
 :mod:`seestar_controller.link` at module top (the device event names are
 re-declared as string constants, the same pattern :mod:`.connection` uses
-for the lifecycle event names). The widget layer (:mod:`.toast`,
-:mod:`.notification_log`, :mod:`.app`) imports ``gi`` at module top and is
+for the lifecycle event names). The widget layer (:mod:`seestar_controller.qt`,
+:mod:`seestar_controller.qt`, :mod:`seestar_controller.qt`) imports ``PySide6`` at module top and is
 never imported by this module or eagerly by the package ``__init__``.
 
 What lives here — the single channel through which background events reach
@@ -25,7 +25,7 @@ dialogs** for background events):
     :data:`DEFAULT_LOG_CAPACITY` = 200 — the oldest entries drop off) and
     notifies every registered listener **synchronously on the pushing
     thread** (bus callbacks may come from worker threads — the widget layer
-    marshals them onto the main thread, see :mod:`.toast`); a listener that
+    marshals them onto the main thread, see :mod:`seestar_controller.qt`); a listener that
     raises is logged and skipped, so one bad listener can neither block the
     remaining listeners nor make :meth:`~NotificationBus.push` raise;
   - :meth:`~NotificationBus.log` returns the log **newest-first** (what the
@@ -81,14 +81,14 @@ dialogs** for background events):
 
   - device event handlers run on the link's reader thread, so they are
     marshalled through the controller's own ``invoke_on_main`` (default:
-    direct call; the app binds it to ``GLib.idle_add`` — the same pattern as
+    direct call; the app binds it to the app's main-loop marshalling — the same pattern as
     :class:`~.connection.ConnectionController`) before the bus is touched;
   - :meth:`~NotificationController.detach` unregisters from the connection
     controller and unsubscribes the device events (no listener leaks).
 
 The bus is the ONLY channel to the UI: nothing in this module creates a
-dialog — the widget layer shows toasts (:mod:`.toast`) and the user-invoked
-log (:mod:`.notification_log`).
+dialog — the widget layer shows toasts (:mod:`seestar_controller.qt`) and the user-invoked
+log (:mod:`seestar_controller.qt`).
 """
 
 from __future__ import annotations
@@ -333,7 +333,7 @@ class NotificationController:
       ``invoke_on_main``);
     - ``invoke_on_main`` — marshals the device event handlers (which run on
       the link's reader thread) before the bus is touched; the app binds it
-      to ``GLib.idle_add``;
+      to the app's main-loop marshalling;
     - ``subscribe`` — the injectable :data:`EventSubscribe` used to arm the
       device event handlers (default: the facade's ``add_event_handler``).
 

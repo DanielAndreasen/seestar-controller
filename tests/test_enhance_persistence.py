@@ -40,7 +40,7 @@ Covers:
   ``ui``) + a source-scan of the new pure modules.
 
 The widget tests (the Save/Export buttons) live in
-tests/test_enhance_widgets.py and skip without ``gi``.
+tests/test_qt_enhance_widgets.py and skip without ``PySide6`` (GTK widget modules removed in ticket 11).
 """
 
 import hashlib

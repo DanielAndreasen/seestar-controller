@@ -26,7 +26,7 @@ Covers the pure layer of ``seestar_controller.observing``:
 - integration-ish: the queue controller alongside the ``ui_harness`` fixture
   (the app-level controllers with fakes), driven headless.
 
-The widget tests live in tests/test_observing_widgets.py and skip without
+The widget tests live in tests/test_qt_observe_widgets.py and skip without
 ``gi``.
 """
 
@@ -81,18 +81,10 @@ PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller")
 #: notifications — still no ``gi``.
 EXECUTOR_OBSERVING_MODULES = ("executor", "observe_controller", "capture")
 
-#: The widget observing modules — ``gi`` at module top, lazy-exported via PEP 562.
-#: ``stale_session_dialog`` (ticket 05) is the resume/close offer shown when
-#: Start night hits a stale open session. ``report_panel`` (session-report
-#: ticket 03) is the per-session Generate report / Export PDF panel embedded
-#: in the session log dialog.
-WIDGET_OBSERVING_MODULES = (
-    "queue_editor",
-    "observe_view",
-    "report_panel",
-    "session_log_dialog",
-    "stale_session_dialog",
-)
+#: Since pyside6-migration ticket 11 there are NO widget modules left in this
+#: package (the GTK queue_editor / observe_view / report_panel /
+#: session_log_dialog / stale_session_dialog were deleted; the Qt ports live
+#: in seestar_controller.qt).
 
 COORD_A = J2000Coord(ra_deg=83.8215, dec_deg=-5.39114)  # ~ M 42 area
 COORD_B = J2000Coord(ra_deg=10.68, dec_deg=41.27)  # ~ M 31 area
@@ -709,33 +701,26 @@ def test_pure_observing_modules_import_no_gi_no_link_and_widget_stays_lazy():
     assert "clean" in result.stdout
 
 
-def test_every_observing_module_is_pure_or_executor_or_widget_and_lazy_exported():
+def test_every_observing_module_is_pure_or_executor_and_lazy_exported():
+    # pyside6-migration ticket 11 deleted the GTK widget modules
+    # (observe_view / queue_editor / report_panel / session_log_dialog /
+    # stale_session_dialog): the package is now pure + executor layers only
     modules = {path.stem for path in OBSERVING_PACKAGE_DIR.glob("*.py")}
     assert modules == (
-        set(PURE_OBSERVING_MODULES) | set(EXECUTOR_OBSERVING_MODULES) | set(WIDGET_OBSERVING_MODULES)
+        set(PURE_OBSERVING_MODULES) | set(EXECUTOR_OBSERVING_MODULES)
     )
+    for path in sorted(OBSERVING_PACKAGE_DIR.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
+            f"{path.name} imports gi"
+        )
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"{path.name} imports PySide6"
+        )
     for name in PURE_OBSERVING_MODULES:
         source = (OBSERVING_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
-        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
-            f"pure module {name} imports gi"
-        )
         assert "seestar_controller.link" not in source, f"pure module {name} references link"
-    for name in EXECUTOR_OBSERVING_MODULES:
-        source = (OBSERVING_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
-        assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
-            f"executor module {name} imports gi"
-        )
-    for name in WIDGET_OBSERVING_MODULES:
-        lines = (OBSERVING_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8").splitlines()
-        gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-        assert gi_lines, f"widget module {name} has no 'import gi' at module top"
-        repo_line = next(
-            i for i, line in enumerate(lines) if line.startswith("from gi.repository")
-        )
-        assert gi_lines[0] < repo_line, (
-            f"widget module {name}: 'import gi' must come before 'from gi.repository'"
-        )
-    assert set(observing._WIDGET_EXPORTS.values()) == set(WIDGET_OBSERVING_MODULES)
+    assert not hasattr(observing, "_WIDGET_EXPORTS")
     assert set(observing._EXECUTOR_EXPORTS.values()) == set(EXECUTOR_OBSERVING_MODULES)
 
 
@@ -773,7 +758,7 @@ def test_public_api_is_exported_from_package():
     ):
         assert name in observing.__all__, name
         assert hasattr(observing, name), name
-    assert "QueueEditor" in observing.__all__ and "QueueEditor" in observing._WIDGET_EXPORTS
+    assert "QueueEditor" not in observing.__all__  # GTK widget removed (ticket 11); Qt port in seestar_controller.qt
     assert observing.QueueEntry is QueueEntry
     assert observing.PlanQueueController is PlanQueueController
     assert observing.resolve_names is resolve_names

@@ -38,10 +38,10 @@ Modules:
   + selected candidate's lightcurve points/blink + the points sidecar
   :func:`~.controller.save_scan_points` / :func:`~.controller.load_scan_points`)
   with the frozen :class:`~.controller.ScanSnapshot`;
-- :mod:`.view` — ticket 02, the WIDGET layer
-  (:class:`~.view.VariableScanView`, imports ``gi`` at module top; re-exported
-  here lazily via PEP 562 ``__getattr__`` so importing this package stays
-  gi-free).
+- **Widget layer** — ``VariableScanView`` lives in
+  :mod:`seestar_controller.qt` (PySide6, pyside6 ticket 08); the old GTK
+  :mod:`.view` was removed in ticket 11, so importing this package stays
+  toolkit-free.
 """
 
 from __future__ import annotations
@@ -103,23 +103,6 @@ from .settings import (
 )
 from .stats import mad, median, variability_index
 
-#: Widget-layer exports, imported lazily (PEP 562): accessing one of these
-#: names imports the widget module, which needs ``gi`` (headless-safe import
-#: of this package never touches it).
-_WIDGET_EXPORTS = {
-    "VariableScanView": "view",
-}
-
-
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "CANDIDATES_CSV_FILE",
     "CANDIDATES_CSV_HEADER",
@@ -148,8 +131,6 @@ __all__ = [
     "ScanSnapshot",
     "SkippedScanFrame",
     "StarScanResult",
-    # widget layer (lazy, imports gi):
-    "VariableScanView",
     "export_candidates_csv",
     "extract_cutout",
     "latest_scan_results",

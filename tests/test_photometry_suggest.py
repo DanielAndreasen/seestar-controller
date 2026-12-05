@@ -29,7 +29,7 @@ a raw Seestar sub) degrades gracefully — the "plate-solve first" hint in the
 snapshot ``error``, no catalog lookup, no exception.
 
 The widget layer (``SuggestionsPanel``) is tested in
-tests/test_photometry_widgets.py (skips headless).
+tests/test_qt_photometry_widgets.py (skips without PySide6; GTK widgets removed in ticket 11).
 """
 
 import dataclasses

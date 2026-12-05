@@ -57,13 +57,11 @@ Typical flow::
   :class:`~.trends.QualitySnapshot` with the sessions, the selected session's
   :class:`~.trends.SessionTrends` and a never-raising ``error``; listeners
   marshalled via ``invoke_on_main``);
-- :mod:`.quality_view` — the WIDGET layer of ticket 02:
-  :class:`~.quality_view.SessionQualityView` (session selector + Refresh +
-  the per-session summary card + the three trend plots FWHM / background /
-  airmass vs time, reusing the analysis lightcurve view's plotting widgets)
-  and :class:`~.quality_view.TrendPlot`. It imports ``gi`` at module top and
-  is re-exported here **lazily** (PEP 562 ``__getattr__``), so
-  ``import seestar_controller.frame_quality`` never imports ``gi``.
+- **Widget layer** — the PySide6 port (``SessionQualityView`` + ``TrendPlot``,
+  pyside6 ticket 07) lives in :mod:`seestar_controller.qt`; the old GTK
+  :mod:`.quality_view` was removed in ticket 11, so
+  ``import seestar_controller.frame_quality`` never imports ``gi`` or
+  ``PySide6``.
 
 Ticket 01 covers the metrics core + flagging + storage; ticket 02 the
 quality-trends view; ticket 03 the photometry exclusion of flagged frames
@@ -122,8 +120,8 @@ from .trends import (
     trend_to_screen,
 )
 
-# "SessionQualityView" is the widget layer (lazy, imports gi — see
-# _WIDGET_EXPORTS below); everything else is pure and importable headless.
+# Everything in this package is pure and importable headless (the widget
+# layer lives in seestar_controller.qt).
 __all__ = [
     "DB_CALL_TIMEOUT_S",
     "DEFAULT_FWHM_PX",
@@ -145,7 +143,6 @@ __all__ = [
     "QualitySnapshot",
     "ScoredFrame",
     "SessionQuality",
-    "SessionQualityView",
     "SessionScore",
     "SessionTrends",
     "SkippedFrame",
@@ -169,17 +166,5 @@ __all__ = [
     "trend_to_screen",
 ]
 
-#: Widget-layer names re-exported lazily (importing the module pulls in
-#: ``gi`` — only the GUI path does).
-_WIDGET_EXPORTS = {
-    "SessionQualityView": "quality_view",
-}
 
 
-def __getattr__(name: str):
-    if name in _WIDGET_EXPORTS:
-        from importlib import import_module
-
-        module = import_module(f".{_WIDGET_EXPORTS[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

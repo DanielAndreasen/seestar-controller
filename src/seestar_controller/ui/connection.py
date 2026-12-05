@@ -7,8 +7,8 @@ sandbox has no GTK, see docs/wiki/assumptions.md; a subprocess test enforces
 the boundary). Like :mod:`.state`, this module also does **not** import
 :mod:`seestar_controller.link` at module top (the link is imported lazily
 inside the default device factory only), so importing the pure ui layer
-stays light. The widget layer (:mod:`.connection_panel`, :mod:`.app`)
-imports ``gi`` at module top and is never imported by this module or
+stays light. The widget layer (:mod:`seestar_controller.qt`, :mod:`seestar_controller.qt`)
+imports ``PySide6`` at module top and is never imported by this module or
 eagerly by the package ``__init__``.
 
 What lives here — the connection state machine wired to the device facade:
@@ -30,8 +30,8 @@ What lives here — the connection state machine wired to the device facade:
     ``Device.connect`` on a **worker thread** (:class:`threading.Thread`)
     so the UI never freezes (spec user story 7). The worker's result is
     marshalled back through the ``invoke_on_main`` callable — the widget
-    layer binds it to ``GLib.idle_add``; the default is a direct call, so
-    the pure layer itself stays GLib-free. Success -> ``connected`` (the
+    layer binds it to the app's main-loop marshalling; the default is a direct call, so
+    the pure layer itself stays toolkit-free. Success -> ``connected`` (the
     device and its :class:`~seestar_controller.link.device.DeviceState`
     snapshot are stored); failure -> ``error`` with the exception message;
   - :meth:`~ConnectionController.disconnect` -> ``disconnected`` (closes
@@ -64,7 +64,7 @@ Documented choices:
   result (and disconnects the stale device) instead of flipping the state
   back to ``connected``.
 - **All worker/lifecycle results are applied inside the marshalled
-  callback**, so with ``GLib.idle_add`` the state mutation + listener
+  callback**, so with the app's main-loop marshalling the state mutation + listener
   notification happen on the main thread; with the default direct
   ``invoke_on_main`` everything is synchronous once the worker finishes
   (tests use :meth:`~ConnectionController.wait` to join the worker).
@@ -150,7 +150,7 @@ ConnectionListener = Callable[[ConnectionSnapshot], None]
 DeviceFactory = Callable[[str, str], Any]
 
 #: Marshals a zero-argument callback onto the "main" thread. The widget
-#: layer binds this to ``GLib.idle_add``; the default calls it directly.
+#: layer binds this to the app's main-loop marshalling; the default calls it directly.
 InvokeOnMain = Callable[[Callable[[], None]], Any]
 
 
@@ -210,7 +210,7 @@ class ConnectionController:
     - ``device_factory`` — the default factory (per-call override via
       :meth:`connect`); see :data:`DeviceFactory`;
     - ``invoke_on_main`` — the marshalling callable (default: direct call);
-      the widget layer binds it to ``GLib.idle_add``.
+      the widget layer binds it to the app's main-loop marshalling.
 
     State transitions (all notified to the listeners via ``invoke_on_main``):
 
@@ -433,7 +433,7 @@ class ConnectionController:
 
         With the default direct ``invoke_on_main`` the result is already
         applied when :meth:`wait` returns True; with an async marshalling
-        (``GLib.idle_add``) the transition is applied when the main loop
+        (the app's main-loop marshalling) the transition is applied when the main loop
         runs the queued callback.
         """
         with self._lock:

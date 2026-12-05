@@ -31,7 +31,7 @@ Covers the pure layer added by ticket 02:
   ``ui``) + the source-scan audit in tests/test_enhance_fits.py now covers
   ``ops`` and ``pipeline`` too.
 
-The widget tests live in tests/test_enhance_widgets.py and skip without ``gi``.
+The widget tests live in tests/test_qt_enhance_widgets.py and skip without ``PySide6`` (GTK widget modules removed in ticket 11).
 """
 
 import dataclasses

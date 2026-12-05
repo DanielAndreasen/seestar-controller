@@ -4,7 +4,7 @@
 Pure-Python (module boundary per ``.scratch/astrometry/spec.md``): no GTK
 imports, no :mod:`seestar_controller.link` / ``ui`` / ``enhance`` /
 ``photometry`` imports — the pure :mod:`seestar_controller.store` + the
-sibling pure modules only. The widget layer (:mod:`.view`) observes these
+sibling pure modules only. The widget layer (:mod:`seestar_controller.qt`) observes these
 controllers; the app owns one shared instance of each and passes it down via
 :func:`seestar_controller.ui.views.build_view`.
 
@@ -27,7 +27,7 @@ Threading / sqlite thread-affinity: like the gaia
 :class:`~seestar_controller.gaia.overlay.CrossmatchController`, every STORE
 call goes through :meth:`_call_store` (direct on the db-owning thread,
 otherwise marshalled through ``invoke_on_main`` with a wait — the app binds
-``GLib.idle_add``), so the widgets can run the operations on a worker thread.
+the app's main-loop marshalling), so the widgets can run the operations on a worker thread.
 Listener notifications are marshalled through ``invoke_on_main`` too.
 """
 
@@ -123,7 +123,7 @@ class SolveController:
       the image viewer;
     - ``invoke_on_main`` — the marshalling callable for listener
       notifications AND for store calls made from a non-db thread (the app
-      binds ``GLib.idle_add``; the default calls directly).
+      binds the app's main-loop marshalling; the default calls directly).
 
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
     :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh_solved`,
@@ -178,7 +178,7 @@ class SolveController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     def attach_viewer(self, viewer_controller: Any) -> None:
@@ -562,7 +562,7 @@ class DriftController:
       adopted whenever no explicit project is set;
     - ``invoke_on_main`` — the marshalling callable for listener
       notifications AND for store calls made from a non-db thread (the app
-      binds ``GLib.idle_add``; the default calls directly).
+      binds the app's main-loop marshalling; the default calls directly).
 
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
     :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`set_session`,
@@ -608,7 +608,7 @@ class DriftController:
 
     @property
     def invoke_on_main(self) -> InvokeOnMain:
-        """The marshalling callable (the app binds ``GLib.idle_add``)."""
+        """The marshalling callable (the app binds the app's main-loop marshalling)."""
         return self._invoke_on_main
 
     def attach_viewer(self, viewer_controller: Any) -> None:

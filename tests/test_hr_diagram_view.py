@@ -5,7 +5,7 @@ the store-boundary controller
 
 No gi, no network (the isochrone fetcher is injected and raises -> the
 bundled fallback grid; a subprocess test enforces the no-gi boundary).
-The widget layer is covered by ``test_hr_diagram_view_widgets.py`` (gi-gated).
+The widget layer is covered by ``test_qt_hr_diagram_widgets.py`` (PySide6-gated; the GTK widget module was removed in ticket 11).
 """
 
 from __future__ import annotations

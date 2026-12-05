@@ -29,6 +29,7 @@ import dataclasses
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 pytest.importorskip("PySide6")
@@ -562,6 +563,39 @@ def test_observe_view_preview_frame_lands_in_the_image(observe_stub, observe_vie
     assert observe_view.preview_stack.currentWidget() is observe_view.preview_image
     assert "tele frame #5" in observe_view.preview_label.text()
     assert "8×6" in observe_view.preview_label.text()
+
+
+def test_observe_view_shows_first_sub_fallback_then_live_takes_over(observe_stub, observe_view):
+    """Port of the observing-ticket-08 widget test (removed with the GTK
+    layer): with no live frame yet, the stored first sub of the session is
+    the preview fallback; the live preview takes over once it streams, and
+    the placeholder returns when neither exists."""
+    from seestar_controller.observing import FirstSubFrame
+
+    image = np.arange(6 * 8, dtype=np.uint8).reshape(6, 8) * 30
+    first_sub = FirstSubFrame(frame_id=3, path="subs/sess-1/2461365.416668.fits", image=image)
+
+    # no live frame yet: the stored first sub is the preview fallback
+    observe_stub.set_snapshot(first_sub_frame=first_sub)
+    assert observe_view.preview_image.pixmap() is not None
+    assert not observe_view.preview_image.pixmap().isNull()
+    assert observe_view.preview_stack.currentWidget() is observe_view.preview_image
+    assert "first sub frame #3" in observe_view.preview_label.text()
+    assert "8×6" in observe_view.preview_label.text()
+
+    # the live preview stream takes over once it emits a frame
+    observe_stub.set_snapshot(preview_frame=preview_frame(9, width=8, height=6))
+    assert "tele frame #9" in observe_view.preview_label.text()
+    assert observe_view.preview_stack.currentWidget() is observe_view.preview_image
+
+    # and back to the fallback when the live frame is gone again
+    observe_stub.set_snapshot(preview_frame=None)
+    assert "first sub frame #3" in observe_view.preview_label.text()
+    assert observe_view.preview_stack.currentWidget() is observe_view.preview_image
+
+    # with neither a live frame nor a stored sub: the placeholder is back
+    observe_stub.set_snapshot(first_sub_frame=None)
+    assert observe_view.preview_stack.currentWidget() is not observe_view.preview_image
 
 
 STALE_SESSION = Session(

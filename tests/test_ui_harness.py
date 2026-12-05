@@ -17,7 +17,7 @@ What lives here:
 
 Everything in this file runs with no display (the sandbox has no GTK, see
 docs/wiki/assumptions.md); the widget smoke tests live in
-``tests/test_ui_widgets.py`` and skip without ``gi``.
+``tests/test_qt_shell_widgets.py`` / ``tests/test_qt_ui_chrome_widgets.py`` and skip without ``PySide6`` (the GTK shell tests were removed in ticket 11).
 """
 
 import re
@@ -43,15 +43,9 @@ PURE_UI_MODULES = (
     "recent",
 )
 
-#: The widget ui modules — ``gi`` at module top, lazy-exported via PEP 562.
-WIDGET_UI_MODULES = (
-    "app",
-    "views",
-    "settings_dialog",
-    "connection_panel",
-    "toast",
-    "notification_log",
-)
+#: Since pyside6-migration ticket 11 the GTK widget ui modules (app, views,
+#: settings_dialog, connection_panel, toast, notification_log) are DELETED —
+#: the package is pure only; the Qt widget layer lives in seestar_controller.qt.
 
 
 # --- pure/widget boundary audit ------------------------------------------------------
@@ -63,18 +57,13 @@ def test_every_pure_ui_module_imports_no_gi_in_a_subprocess():
     imports = "".join(
         f"import seestar_controller.ui.{name};" for name in PURE_UI_MODULES[1:]
     )
-    widget_asserts = "".join(
-        f"assert 'seestar_controller.ui.{name}' not in sys.modules, "
-        f"'{name} imported eagerly';"
-        for name in WIDGET_UI_MODULES
-    )
     code = (
         "import sys;"
         "import seestar_controller.ui;"
         f"{imports}"
         "assert 'gi' not in sys.modules, 'GTK imported';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
-        f"{widget_asserts}"
         "print('clean')"
     )
     result = subprocess.run(
@@ -84,29 +73,21 @@ def test_every_pure_ui_module_imports_no_gi_in_a_subprocess():
     assert "clean" in result.stdout
 
 
-def test_every_ui_module_is_pure_or_widget_and_widgets_are_lazy_exported():
-    """Source-scan audit: every ``ui/*.py`` is either pure (no ``gi`` import)
-    or a widget module (``gi`` at module top), and the package's lazy exports
-    cover exactly the widget modules."""
+def test_every_ui_module_is_pure_and_toolkit_free_since_ticket_11():
+    """Source-scan audit: since pyside6-migration ticket 11 every ``ui/*.py``
+    is pure — no ``gi``/``PySide6`` import in any module, and no lazy widget
+    exports remain (the Qt widget layer lives in ``seestar_controller.qt``)."""
     modules = {path.stem for path in UI_PACKAGE_DIR.glob("*.py")}
-    assert modules == set(PURE_UI_MODULES) | set(WIDGET_UI_MODULES)
+    assert modules == set(PURE_UI_MODULES)
     for name in PURE_UI_MODULES:
         source = (UI_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8")
         assert not re.search(r"^\s*(import gi|from gi)\b", source, re.MULTILINE), (
             f"pure module {name} imports gi"
         )
-    for name in WIDGET_UI_MODULES:
-        lines = (UI_PACKAGE_DIR / f"{name}.py").read_text(encoding="utf-8").splitlines()
-        gi_lines = [i for i, line in enumerate(lines) if line.strip() == "import gi"]
-        assert gi_lines, f"widget module {name} has no 'import gi' at module top"
-        repo_line = next(
-            i for i, line in enumerate(lines) if line.startswith("from gi.repository")
+        assert not re.search(r"^\s*(import PySide6|from PySide6)\b", source, re.MULTILINE), (
+            f"pure module {name} imports PySide6"
         )
-        assert gi_lines[0] < repo_line, (
-            f"widget module {name}: 'import gi' must come before 'from gi.repository'"
-        )
-    # every widget module is reachable only lazily through the package exports
-    assert set(ui._WIDGET_EXPORTS.values()) == set(WIDGET_UI_MODULES)
+    assert not hasattr(ui, "_WIDGET_EXPORTS")
 
 
 # --- the headless harness (conftest ui_harness fixture) --------------------------------

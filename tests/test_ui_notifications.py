@@ -615,8 +615,9 @@ def test_public_api_is_exported_from_package():
     assert ui.NotificationController is NotificationController
     assert ui.NotificationSeverity is NotificationSeverity
     assert ui.DEVICE_EVENTS == (STACK_EVENT, SCOPE_ERROR_EVENT, STACK_FINISHED_EVENT)
-    assert "NotificationToasts" in ui.__all__ and "NotificationToasts" in ui._WIDGET_EXPORTS
-    assert "NotificationLogDialog" in ui.__all__ and "NotificationLogDialog" in ui._WIDGET_EXPORTS
+    # GTK widget names removed in ticket 11 (Qt ports live in seestar_controller.qt)
+    assert "NotificationToasts" not in ui.__all__
+    assert "NotificationLogDialog" not in ui.__all__
 
 
 def test_pure_notifications_module_imports_no_gi_no_link_and_widget_layer_stays_lazy():
@@ -626,8 +627,7 @@ def test_pure_notifications_module_imports_no_gi_no_link_and_widget_layer_stays_
         "import seestar_controller.ui.notifications;"
         "assert 'gi' not in sys.modules, 'GTK imported';"
         "assert 'seestar_controller.link' not in sys.modules, 'link imported eagerly';"
-        "assert 'seestar_controller.ui.app' not in sys.modules, 'app imported eagerly';"
-        "assert 'seestar_controller.ui.toast' not in sys.modules, 'toast imported eagerly';"
+        "assert 'PySide6' not in sys.modules, 'Qt imported';"
         "assert 'seestar_controller.ui.notification_log' not in sys.modules, "
         "'notification_log imported eagerly';"
         "assert 'seestar_controller.ui.connection_panel' not in sys.modules, "
