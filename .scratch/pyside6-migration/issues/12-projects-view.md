@@ -9,10 +9,10 @@
 
 **Blocked by:** 02-10 (merged). Land together with or before 11.
 
-**Status:** ready-for-agent
+**Status:** implemented in 77c90f5 (local only, not merged)
 
-- [ ] `qt/projects_view.py` + wiring in `qt/views.py`/`qt/app.py` (ProjectController, last_project restore, attach_controllers)
-- [ ] Recent-projects menu + offline banner/mode + open-offline action in the qt shell
-- [ ] Qt widget tests replacing the deleted GTK suites
-- [ ] Doc nits from the 11 review: reword "still on GTK" placeholder text (qt/views.py), fix stale :mod: cross-refs to deleted GTK modules
-- [ ] Full suite green in no-extra AND --extra gui venvs; ty==1.0 + ruff==0.17.6 clean
+- [x] `qt/projects_view.py` + wiring in `qt/views.py`/`qt/app.py` (ProjectController, last_project restore, attach_controllers)
+- [x] Recent-projects menu + offline banner/mode + open-offline action in the qt shell
+- [x] Qt widget tests replacing the deleted GTK suites
+- [x] Doc nits from the 11 review: reword "still on GTK" placeholder text (qt/views.py), fix stale :mod: cross-refs to deleted GTK modules
+- [x] Full suite green in no-extra AND --extra gui venvs; ty==1.0 + ruff==0.17.6 clean
