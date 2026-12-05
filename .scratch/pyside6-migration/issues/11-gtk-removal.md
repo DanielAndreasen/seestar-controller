@@ -4,9 +4,9 @@
 
 **Blocked by:** 02, 03, 04, 05, 06, 07, 08, 09, 10.
 
-**Status:** ready-for-agent
+**Status:** implemented in 9d59a89 (local only, not merged)
 
-- [ ] Delete GTK widget modules + `gui-gtk` + gi allowlist entries; update tests (retarget widget tests to qt equivalents, drop gi importorskip suites)
-- [ ] Boundary test asserts no gi AND no PySide6 imports in pure modules; `import seestar_controller.ui` stays toolkit-free
-- [ ] README: remove gui-gtk / PyGObject install instructions
-- [ ] Full suite green (no gi needed anywhere); ty/ruff clean
+- [x] Delete GTK widget modules + `gui-gtk` + gi allowlist entries; update tests (retarget widget tests to qt equivalents, drop gi importorskip suites)
+- [x] Boundary test asserts no gi anywhere in src/ AND no PySide6 imports in pure modules; `import seestar_controller.ui` stays toolkit-free
+- [x] README: remove gui-gtk / PyGObject install instructions
+- [x] Full suite green (no gi needed anywhere); ty/ruff clean
