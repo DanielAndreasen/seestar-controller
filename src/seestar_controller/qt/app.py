@@ -142,6 +142,15 @@ worker-thread store reads + notifications land on the Qt main thread). The
 window passes it down to the Lightcurve page via
 :func:`seestar_controller.qt.views.build_view`.
 
+H-R diagram (pyside6-migration ticket 09): the **H-R diagram** page
+(``build_view("hr-diagram")``) is driven by the shared
+:class:`~seestar_controller.hr_diagram.HrDiagramController` (following the
+shared viewer controller, so the open project becomes the diagram's project
+and its open cross-matched stack is auto-selected; its ``invoke_on_main``
+is :func:`invoke_on_main`, so worker-thread store reads + notifications land
+on the Qt main thread). The window passes it down via
+:func:`seestar_controller.qt.views.build_view`.
+
 The other pages are placeholders until their follow-up migration tickets.
 
 Window geometry: restored on start (``resize``) and captured on
@@ -180,6 +189,7 @@ from seestar_controller.astrometry import SolveController
 from seestar_controller.enhance import EditorController, ViewerController
 from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia import CrossmatchController
+from seestar_controller.hr_diagram import HrDiagramController
 from seestar_controller.moving_objects import MoverController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
@@ -342,6 +352,14 @@ class SeestarQtApplication(QApplication):
         self.quality_controller = QualityController(
             viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
         )
+        # H-R diagram page (pyside6-migration ticket 09): the shared
+        # pure-layer H-R diagram controller following the shared viewer
+        # controller (the open project becomes the diagram's project, and an
+        # open cross-matched stack is auto-selected), marshalling
+        # worker-thread results onto the Qt main thread via invoke_on_main.
+        self.hr_diagram_controller = HrDiagramController(
+            viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
+        )
         self.settings_controller.add_listener(self._on_settings_changed)
 
     def _on_settings_changed(self, values: dict[str, str]) -> None:
@@ -382,6 +400,7 @@ class SeestarWindow(QMainWindow):
         lightcurve_controller: LightcurveController | None = None,
         period_controller: PeriodController | None = None,
         quality_controller: QualityController | None = None,
+        hr_diagram_controller: HrDiagramController | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
@@ -449,6 +468,11 @@ class SeestarWindow(QMainWindow):
             quality_controller
             if quality_controller is not None
             else app.quality_controller
+        )
+        self._hr_diagram_controller = (
+            hr_diagram_controller
+            if hr_diagram_controller is not None
+            else app.hr_diagram_controller
         )
         self._settings_dialog: SettingsDialog | None = None
         self._notification_log_dialog: NotificationLogDialog | None = None
@@ -520,6 +544,7 @@ class SeestarWindow(QMainWindow):
                 lightcurve_controller=self._lightcurve_controller,
                 period_controller=self._period_controller,
                 quality_controller=self._quality_controller,
+                hr_diagram_controller=self._hr_diagram_controller,
                 # late binding: the toast presenter is created below, after
                 # the view stack (the solve panel only toasts on user actions)
                 show_toast=lambda title: self._toasts.show_toast(title),
@@ -701,6 +726,12 @@ class SeestarWindow(QMainWindow):
         """The shared quality controller (drives the Lightcurve page's
         session-quality section, pyside6-migration ticket 07)."""
         return self._quality_controller
+
+    @property
+    def hr_diagram_controller(self) -> HrDiagramController:
+        """The shared H-R diagram controller (drives the H-R diagram page,
+        pyside6-migration ticket 09)."""
+        return self._hr_diagram_controller
 
     @property
     def settings_dialog(self) -> SettingsDialog | None:

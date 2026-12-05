@@ -187,6 +187,13 @@ def qt_app(qapp, tmp_path):
     scan_controller = ScanController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 09: the shared H-R diagram controller (the
+    # H-R diagram page follows the viewer controller)
+    from seestar_controller.hr_diagram import HrDiagramController
+
+    hr_diagram_controller = HrDiagramController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return NS(
         qt_app=qapp,
         state=state,
@@ -208,6 +215,7 @@ def qt_app(qapp, tmp_path):
         quality_controller=quality_controller,
         mover_controller=mover_controller,
         scan_controller=scan_controller,
+        hr_diagram_controller=hr_diagram_controller,
     )
 
 
@@ -235,6 +243,7 @@ def window(qt_app):
         quality_controller=qt_app.quality_controller,
         mover_controller=qt_app.mover_controller,
         scan_controller=qt_app.scan_controller,
+        hr_diagram_controller=qt_app.hr_diagram_controller,
     )
     yield win
     win.toasts.detach()

@@ -388,6 +388,13 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
     scan_controller = ScanController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 09: the shared H-R diagram controller (the
+    # H-R diagram page follows the viewer controller)
+    from seestar_controller.hr_diagram import HrDiagramController
+
+    hr_diagram_controller = HrDiagramController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     app = SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -409,6 +416,7 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         quality_controller=quality_controller,
         mover_controller=mover_controller,
         scan_controller=scan_controller,
+        hr_diagram_controller=hr_diagram_controller,
     )
     window = SeestarWindow(app.qt_app, app.state, **{
         k: getattr(app, k)
@@ -430,6 +438,7 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
             "lightcurve_controller",
             "period_controller",
             "quality_controller",
+            "hr_diagram_controller",
         )
     })
     try:

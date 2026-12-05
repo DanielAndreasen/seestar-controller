@@ -51,9 +51,16 @@ the **session-quality section** at its bottom (pyside6-migration ticket 07
 per-frame quality table + summary card + FWHM / background / airmass trend
 plots, driven by the shared pure
 :class:`~seestar_controller.frame_quality.trends.QualityController` passed
-in via :func:`build_view`). The other
+in via :func:`build_view`). The **H-R diagram** page is ported too
+(pyside6-migration ticket 09 —
+:class:`~seestar_controller.qt.hr_diagram_view.HrDiagramView`: the CMD / H-R
+diagram pages of the selected cross-matched stack (pure-rendered PNGs on
+matplotlib canvases, isochrone overlay, zoom/pan, click-to-highlight) next to
+the stack image with the cross-match markers, driven by the shared pure
+:class:`~seestar_controller.hr_diagram.HrDiagramController` passed in via
+:func:`build_view`). The other
 pages are placeholder pages until their follow-up migration tickets port
-them (H-R diagram, projects).
+them (projects).
 
 The Qt shell's navigation entries are :data:`QT_VIEWS` — the pure-layer
 :data:`~seestar_controller.ui.state.VIEWS` plus the Qt-only
@@ -79,6 +86,7 @@ from seestar_controller.enhance.editor_controller import EditorController
 from seestar_controller.enhance.viewer_controller import ViewerController
 from seestar_controller.frame_quality import QualityController
 from seestar_controller.gaia.overlay import CrossmatchController
+from seestar_controller.hr_diagram import HrDiagramController
 from seestar_controller.moving_objects import MoverController
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.observing.queue_controller import PlanQueueController
@@ -96,6 +104,7 @@ from seestar_controller.variable_scan import ScanController
 
 from .astrometry_view import AstrometryPage
 from .enhance_view import EnhancePage
+from .hr_diagram_view import HrDiagramView
 from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
@@ -212,6 +221,15 @@ class QtLightcurvePage(LightcurvePage):
         super().__init__(**kwargs)
 
 
+class QtHrDiagramPage(HrDiagramView):
+    """The H-R diagram page: the ported CMD/H-R diagram + stack image (the
+    pure-layer view id ``"hr-diagram"`` is :attr:`HrDiagramView.view_id`), so
+    the window can treat every page uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -229,6 +247,7 @@ def build_view(
     lightcurve_controller: LightcurveController | None = None,
     period_controller: PeriodController | None = None,
     quality_controller: QualityController | None = None,
+    hr_diagram_controller: HrDiagramController | None = None,
     show_toast: Any = None,
     project: Any = None,
     app_state: AppState | None = None,
@@ -265,7 +284,10 @@ def build_view(
     constructs standalone); ``quality_controller`` is forwarded to the
     Lightcurve page's session-quality section (pyside6-migration ticket 07 —
     a fresh quality controller following the lightcurve controller's viewer
-    controller is created when omitted); ``invoke_on_main`` is bound to the
+    controller is created when omitted); ``hr_diagram_controller`` is
+    forwarded to the H-R diagram page (pyside6-migration ticket 09 — a fresh
+    controller is created when omitted, so the page also constructs
+    standalone); ``invoke_on_main`` is bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
@@ -356,4 +378,11 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtLightcurvePage(**kwargs)
+    if view_id == "hr-diagram":
+        kwargs = {}
+        if hr_diagram_controller is not None:
+            kwargs["hr_diagram_controller"] = hr_diagram_controller
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtHrDiagramPage(**kwargs)
     return PlaceholderView(view_id)

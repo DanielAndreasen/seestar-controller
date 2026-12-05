@@ -126,6 +126,13 @@ def qt_app(qapp, tmp_path):
     scan_controller = ScanController(
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
+    # pyside6-migration ticket 09: the shared H-R diagram controller (the
+    # H-R diagram page follows the viewer controller)
+    from seestar_controller.hr_diagram import HrDiagramController
+
+    hr_diagram_controller = HrDiagramController(
+        viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
+    )
     return SimpleNamespace(
         qt_app=qapp,
         state=state,
@@ -147,6 +154,7 @@ def qt_app(qapp, tmp_path):
         quality_controller=quality_controller,
         mover_controller=mover_controller,
         scan_controller=scan_controller,
+        hr_diagram_controller=hr_diagram_controller,
     )
 
 
@@ -174,6 +182,7 @@ def window(qt_app):
         quality_controller=qt_app.quality_controller,
         mover_controller=qt_app.mover_controller,
         scan_controller=qt_app.scan_controller,
+        hr_diagram_controller=qt_app.hr_diagram_controller,
     )
     yield win
     win.toasts.detach()
@@ -246,6 +255,25 @@ def test_lightcurve_page_is_wired_to_the_shared_analysis_controllers(qt_app, win
     assert window.state.current_view_id == "lightcurve"
 
 
+def test_hr_diagram_page_is_wired_to_the_shared_hr_diagram_controller(qt_app, window):
+    """pyside6-migration ticket 09: the H-R diagram page is wired to the
+    app's shared pure H-R diagram controller (which follows the shared
+    viewer controller)."""
+    from seestar_controller.qt.hr_diagram_view import HrDiagramView
+
+    page = window.view_page("hr-diagram")
+    assert isinstance(page, HrDiagramView)
+    assert page.view_id == "hr-diagram"
+    assert page.hr_diagram_controller is qt_app.hr_diagram_controller
+    assert page.controller is qt_app.hr_diagram_controller
+    assert page.hr_diagram_widget.controller is qt_app.hr_diagram_controller
+    assert window.hr_diagram_controller is qt_app.hr_diagram_controller
+    assert qt_app.hr_diagram_controller.viewer_controller is qt_app.viewer_controller
+    window.show_view("hr-diagram")
+    assert window.view_stack.currentWidget().property("view_id") == "hr-diagram"
+    assert window.state.current_view_id == "hr-diagram"
+
+
 def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
     """pyside6-migration ticket 05: the Astrometry page is a Qt-shell
     navigation entry (beyond the pure-layer views) wired to the app's shared
@@ -299,17 +327,20 @@ def test_overlay_views_are_wired_in_the_window(qt_app, window):
 def test_build_view_placeholders_and_unknown_id(qt_app):
     from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
+    from seestar_controller.qt.hr_diagram_view import HrDiagramView
     from seestar_controller.qt.lightcurve_view import LightcurvePage
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.views import PlaceholderView, build_view
 
-    # observe + enhance + photometry + astrometry + lightcurve are ported
-    # (tickets 01 + 03 + 04 + 05 + 06); the rest are placeholders
+    # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
+    # are ported (tickets 01 + 03 + 04 + 05 + 06 + 09); the rest are
+    # placeholders
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
     assert isinstance(build_view("astrometry"), AstrometryPage)
     assert isinstance(build_view("lightcurve"), LightcurvePage)
-    for view_id in ("hr-diagram", "projects"):
+    assert isinstance(build_view("hr-diagram"), HrDiagramView)
+    for view_id in ("projects",):
         page = build_view(view_id)
         assert isinstance(page, PlaceholderView)
         assert page.view_id == view_id

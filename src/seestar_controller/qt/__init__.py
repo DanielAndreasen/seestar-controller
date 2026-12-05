@@ -53,7 +53,14 @@ follow-up migration tickets port the remaining views (then GTK is removed).
   Movers tabs of the Photometry page — image + overlay rendering on
   :class:`~seestar_controller.qt.viewer.ImageCanvas`, driven by the pure
   :mod:`seestar_controller.gaia` / :mod:`seestar_controller.moving_objects`
-  / :mod:`seestar_controller.variable_scan` controllers). These modules
+  / :mod:`seestar_controller.variable_scan` controllers), and
+  :mod:`.hr_diagram_view` (pyside6-migration ticket 09: the H-R diagram
+  page — the CMD / H-R diagram pages of the selected cross-matched stack
+  (pure-rendered PNGs on matplotlib
+  :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` canvases,
+  isochrone overlay, zoom/pan, click-to-highlight in both directions) next
+  to the stack image with the cross-match markers — driven by the pure
+  :mod:`seestar_controller.hr_diagram` controller). These modules
   import ``PySide6`` at module top — they are re-exported here **lazily**
   (PEP 562 ``__getattr__``), so ``import seestar_controller.qt`` never
   imports Qt and the CLI works without the ``gui`` extra.
@@ -98,6 +105,9 @@ _WIDGET_EXPORTS = {
     "FoldedCanvas": "period_view",
     "PeriodView": "period_view",
     "PeriodogramCanvas": "period_view",
+    "HrDiagramCanvas": "hr_diagram_view",
+    "HrDiagramView": "hr_diagram_view",
+    "StackImageCanvas": "hr_diagram_view",
     "NotificationLogDialog": "notification_log",
     "ObserveView": "observe_view",
     "PhotometryPage": "photometry_view",
@@ -137,6 +147,8 @@ __all__ = [
     "EnhancePage",
     "EntryListWidget",
     "FoldedCanvas",
+    "HrDiagramCanvas",
+    "HrDiagramView",
     "ImageCanvas",
     "ImageViewer",
     "LightcurveCanvas",
@@ -159,6 +171,7 @@ __all__ = [
     "SessionQualityView",
     "SettingsDialog",
     "SolvePanel",
+    "StackImageCanvas",
     "StarPickerView",
     "SuggestionsPanel",
     "ToastArea",
