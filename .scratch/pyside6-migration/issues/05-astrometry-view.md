@@ -4,8 +4,8 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** ready-for-agent
+**Status:** implemented in 6127a20 (local branch wt/pyside6-05-astrometry, not merged)
 
-- [ ] Qt solve panel + annotated overlay rendering
-- [ ] Wired into `qt/views.py`
-- [ ] Widget tests offscreen; full suite green; ty/ruff clean
+- [x] Qt solve panel + annotated overlay rendering
+- [x] Wired into `qt/views.py`
+- [x] Widget tests offscreen; full suite green; ty/ruff clean
