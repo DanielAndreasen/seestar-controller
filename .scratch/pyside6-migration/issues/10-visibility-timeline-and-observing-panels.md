@@ -4,8 +4,10 @@
 
 **Blocked by:** 01 (merged in 9eb34a2).
 
-**Status:** ready-for-agent
+**Status:** implemented in cc09792 on branch `wt/pyside6-10-panels` (local only, not merged)
 
-- [ ] Qt night-timeline plot; session report panel; session log dialog
-- [ ] Wired into `qt/views.py` / qt shell
-- [ ] Widget tests offscreen; full suite green; ty/ruff clean
+- [x] Qt night-timeline plot — `qt/visibility_view.py` (`TimelineCanvas` FigureCanvasQTAgg blitting the pure `render_timeline_png` PNG contain-fitted; `VisibilityView` with header Refresh/Export PNG (QFileDialog), plot|placeholder stack with the unset-site Open Settings action, suggested-order list + Apply button via the pure `apply_order`/`move` API; render on a worker thread with busy flag + render key committed at start and mid-render changes re-rendered; `_marshal` with `QTimer.singleShot(0, QApplication.instance(), cb)` + `try/except RuntimeError` destroyed-widget guard at every call site; listener removed on `destroyed`)
+- [x] Drift plot — `qt/astrometry_view.py` `DriftPlotView`/`DriftCanvas` (the ticket-05-deferred GTK `astrometry/view.py` DriftPlotView; pure `render_drift_png` PNG on a FigureCanvasQTAgg; session QComboBox, worker-thread Refresh with busy flag committed at start, Export PNG; same `_marshal`/teardown pattern over the pure `DriftController`)
+- [x] Session report panel + session log dialog — `qt/report_panel.py` (`SessionReportPanel`: Generate report/Export PDF on a worker thread against a fresh `open_project(path, fresh=True)` connection, `_marshal`-ed outcome, saved-reports list, injectable `open_uri` = QDesktopServices) and `qt/session_log_dialog.py` (`SessionLogDialog`: event rows + frames summary + embedded report panel, live refresh on log events, listener removed on close/destroy)
+- [x] Wired into `qt/views.py` / qt shell — `build_view("observe")` forwards `drift_controller`/`app_state`/`on_open_settings` to `QtObservePage` (timeline + drift sections below the two-pane Observe view in a QScrollArea; the Session log button opens the ported dialog); `qt/app.py` owns the shared `DriftController` (following the shared viewer controller) and the window passes it down; lazy PEP 562 exports in `qt/__init__.py`; ty overrides in pyproject
+- [x] Widget tests offscreen (`tests/test_qt_visibility_widgets.py`, `tests/test_qt_observing_panels_widgets.py` — 29 tests incl. worker-thread + destroyed-widget + listener-teardown regressions, qapp fixture everywhere, importorskip('PySide6'), no network, mkstemp export targets); full suite green (except the known no-gi `test_visibility_planner` failure); ty==1.0 / ruff==0.17.6 clean
