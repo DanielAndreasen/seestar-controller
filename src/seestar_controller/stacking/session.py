@@ -146,7 +146,12 @@ class StackSubsResult:
       ``"frame_wcs"`` (solved ``frame_wcs`` records), ``"header"`` (the
       subs' own FITS ``CD`` matrices), or None;
     - ``max_derotation_deg`` — the largest per-sub derotation applied
-      (0.0 when not derotated).
+      (0.0 when not derotated);
+    - ``registered`` — True when every combined sub was star-registered
+      (translation + rotation) into the reference frame before the median
+      (``register="stars"`` and all subs matched);
+    - ``n_registered`` — how many subs were star-registered (0 unless
+      ``register="stars"``); ``registered`` is ``n_registered == n_subs``.
     """
 
     frame: Frame
@@ -157,6 +162,8 @@ class StackSubsResult:
     derotated: bool = False
     rotation_source: str | None = None
     max_derotation_deg: float = 0.0
+    registered: bool = False
+    n_registered: int = 0
 
     @property
     def rotation_warning(self) -> str | None:
@@ -188,6 +195,22 @@ def _jd_to_date_obs(jd: float) -> str:
     return instant.isoformat(timespec="milliseconds").replace("+00:00", "")
 
 
+def _sub_wcs_cards(project: Project, frame: Frame, header: dict[str, Any]) -> dict[str, Any] | None:
+    """The full WCS cards of one sub: the solved ``frame_wcs`` record
+    (preferred) or the sub's own FITS header, when either carries a celestial
+    WCS. ``None`` when the sub has no usable WCS."""
+    try:
+        wcs = load_frame_wcs(project, frame.id)
+    except ProjectError as exc:  # a broken WCS record must not kill the stack
+        logger.info("frame %s has an unreadable WCS record: %s", frame.id, exc)
+        wcs = None
+    if wcs is not None and header_rotation_deg(wcs.cards) is not None:
+        return dict(wcs.cards)
+    if header_rotation_deg(header) is not None:
+        return header
+    return None
+
+
 def _sub_rotation(project: Project, frame: Frame, header: dict[str, Any]) -> tuple[float | None, str | None]:
     """One sub's field rotation estimate ``(rotation_deg, source)``.
 
@@ -211,28 +234,138 @@ def _sub_rotation(project: Project, frame: Frame, header: dict[str, Any]) -> tup
     return None, None
 
 
-def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
+#: Registration modes of :func:`stack_session_subs`.
+REGISTER_MODES = ("derotate", "stars")
+
+
+def _register_stars(
+    project: Project,
+    used: list[Frame],
+    headers: list[dict[str, Any]],
+    datas: list[np.ndarray],
+) -> tuple[list[np.ndarray], int]:
+    """Star-register every sub into the reference (first) sub's frame.
+
+    Needs a usable WCS for EVERY combined sub: the reference stars' sky
+    coordinates come from the reference WCS and are predicted into each
+    sub via that sub's WCS (the initial guess), matched to detected peaks
+    (:func:`~.core.detect_peaks` / :func:`~.core.match_nearest`), and a
+    per-sub similarity transform is fitted
+    (:func:`~.core.fit_similarity`) and applied as one affine warp
+    (:func:`~.core.warp_to_reference`) — this corrects BOTH the field
+    rotation and the alt-az translation drift, which derotation alone
+    cannot. Subs with too few matches fall back to the raw pixels.
+
+    Returns ``(aligned_datas, n_registered)``. Raises
+    :class:`~.errors.StackSubsError` when any sub has no usable WCS (the
+    caller then falls back to derotate-only).
+    """
+    from astropy.wcs import WCS  # lazy: heavy third-party import
+
+    from .core import (
+        REGISTER_MAX_STARS,
+        REGISTER_MIN_STARS,
+        detect_peaks,
+        estimate_shift_fft,
+        fit_similarity,
+        match_nearest,
+        warp_to_reference,
+    )
+
+    cards_list = [
+        _sub_wcs_cards(project, frame, header) for frame, header in zip(used, headers)
+    ]
+    if any(c is None for c in cards_list):
+        raise StackSubsError(
+            "star registration needs a WCS (frame_wcs record or header CD matrix) "
+            "for every combined sub"
+        )
+    ref_cards = cards_list[0]
+    ref_wcs = WCS(ref_cards)
+    # float32 keeps the combine's memory footprint at ~1/2 of float64
+    datas = [np.asarray(d, dtype=np.float32) for d in datas]
+    ny, nx = datas[0].shape[:2]
+    ref_peaks = detect_peaks(datas[0])
+    if len(ref_peaks) < REGISTER_MIN_STARS:
+        raise StackSubsError(
+            f"only {len(ref_peaks)} peaks detected in the reference sub — "
+            "cannot star-register"
+        )
+    # spread the reference stars over the field: sort by distance from the
+    # center and subsample evenly, so the fit is not dominated by one side
+    order = np.argsort(np.hypot(ref_peaks[:, 0] - nx / 2, ref_peaks[:, 1] - ny / 2))
+    step = max(1, len(order) // REGISTER_MAX_STARS)
+    sel = ref_peaks[order[::step]][:REGISTER_MAX_STARS]
+    ra, dec = ref_wcs.pixel_to_world_values(sel[:, 0], sel[:, 1])
+
+    aligned = [datas[0]]
+    n_registered = 1  # the reference sub needs no warp
+    for i, (cards, data) in enumerate(zip(cards_list[1:], datas[1:]), start=1):
+        sub_wcs = WCS(cards)
+        px, py = sub_wcs.world_to_pixel_values(ra, dec)
+        predicted = np.column_stack([px, py])
+        stars = detect_peaks(data)
+        pred_idx, star_idx = match_nearest(predicted, stars)
+        if len(pred_idx) < REGISTER_MIN_STARS:
+            # the WCS prediction missed the alt-az drift (tens of px) — retry
+            # with the coarse FFT cross-correlation shift added
+            dx, dy = estimate_shift_fft(datas[0], data)
+            pred_idx, star_idx = match_nearest(predicted + np.array([dx, dy]), stars)
+        if len(pred_idx) >= REGISTER_MIN_STARS:
+            a, b, tx, ty = fit_similarity(sel[pred_idx], stars[star_idx])
+            aligned.append(warp_to_reference(data, a, b, tx, ty))
+            n_registered += 1
+        else:
+            logger.info(
+                "sub %s: only %d star matches (< %d) — left unregistered",
+                used[i].id,
+                len(pred_idx),
+                REGISTER_MIN_STARS,
+            )
+            aligned.append(data)
+    return aligned, n_registered
+
+
+def stack_session_subs(
+    project: Any, session_id: Any, *, register: str = "derotate"
+) -> StackSubsResult:
     """Median-combine the sub-frames of ``session_id`` in ``project`` into
     one ``kind="stack"`` FITS written back into the project (via
     :func:`~seestar_controller.store.frames.store_frame`), and return the
     :class:`StackSubsResult` with the new frame.
 
-    Field rotation (stacking issue 01): each sub's rotation is estimated
-    from its solved ``frame_wcs`` record (preferred) or its header ``CD``
-    matrix; when the total rotation over the session exceeds
-    :data:`~.core.DEROTATE_THRESHOLD_PX` at the farthest image corner AND
-    every combined sub has a rotation estimate, the subs are derotated to a
-    common reference rotation (the unwrapped median rotation) before the
-    median. Otherwise the combine is a plain pixel-wise median — the
-    documented fallback when no WCS is available — and the result's
-    ``rotation_warning`` says so when the rotation is significant.
-    Per-frame failures are skipped (recorded in ``skipped``), never crash.
+    Alignment (``register``):
+
+    - ``"derotate"`` (default, stacking issue 01): each sub's rotation is
+      estimated from its solved ``frame_wcs`` record (preferred) or its
+      header ``CD`` matrix; when the total rotation over the session exceeds
+      :data:`~.core.DEROTATE_THRESHOLD_PX` at the farthest image corner AND
+      every combined sub has a rotation estimate, the subs are derotated
+      to a common reference rotation before the median.
+    - ``"stars"`` (seestar-controller#1): like ``"derotate"``, but each sub
+      is additionally TRANSLATED into the reference frame — alt-az drift
+      moves the image on the sensor by tens of pixels over a session,
+      which derotation alone cannot fix. Requires a usable WCS for every
+      combined sub; per-sub similarity transforms are fitted from matched
+      bright stars (WCS as initial guess) and applied as one affine warp.
+      Falls back to ``"derotate"`` when any sub lacks a WCS or too few
+      stars match.
+
+    Without any WCS the combine is a plain pixel-wise median — the
+    documented fallback — and the result's ``rotation_warning`` says so
+    when the rotation is significant. Per-frame failures are skipped
+    (recorded in ``skipped``), never crash.
 
     Raises :class:`TypeError` for a non-Project handle or a non-str
     ``session_id``, :class:`~seestar_controller.store.errors.SessionNotFoundError`
-    for an unknown session, and :class:`~.errors.StackSubsError` when the
-    session has no subs or no readable sub.
+    for an unknown session, :class:`~.errors.StackSubsError` when the
+    session has no subs or no readable sub, and :class:`ValueError` for an
+    unknown ``register`` mode.
     """
+    if register not in REGISTER_MODES:
+        raise ValueError(
+            f"register must be one of {REGISTER_MODES}, got {register!r}"
+        )
     if not isinstance(project, Project):
         raise TypeError(
             "project must be an open seestar_controller.store Project handle "
@@ -321,7 +454,29 @@ def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
         and rotation_exceeds_threshold(field_rotation, shape2d)
     )
     max_derotation = 0.0
-    if derotate:
+    registered = False
+    n_registered = 0
+    nan_safe = False
+    if register == "stars":
+        try:
+            datas, n_registered = _register_stars(project, used, headers, datas)
+            registered = n_registered == len(datas)
+            nan_safe = True
+            logger.info(
+                "stacking session %s: star-registered %d/%d subs into the "
+                "reference frame",
+                session_id,
+                n_registered,
+                len(datas),
+            )
+        except StackSubsError as exc:
+            logger.info(
+                "star registration unavailable for session %s (%s) — "
+                "falling back to derotate-only",
+                session_id,
+                exc,
+            )
+    if not nan_safe and derotate:
         rots = known  # every rotation is known here: len(known) == len(datas)
         base = rots[0]
         ref_rotation = base + float(np.median([wrap_180(r - base) for r in rots]))
@@ -329,6 +484,7 @@ def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
         max_derotation = max(abs(o) for o in offsets)
         # derotate_array rotates by the pixel PA offset ref_rotation - sub_rotation
         datas = [derotate_array(arr, offset) for arr, offset in zip(datas, offsets)]
+        nan_safe = True
         logger.info(
             "stacking session %s: derotated %d subs to a common field rotation "
             "(total session rotation %.2f deg, max per-sub derotation %.2f deg)",
@@ -338,7 +494,7 @@ def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
             max_derotation,
         )
 
-    combined = median_combine(datas, nan_safe=derotate)
+    combined = median_combine(datas, nan_safe=nan_safe)
     cards = {k: v for k, v in headers[0].items() if k not in _DROP_CARDS}
     median_jd = float(np.median([f.jd for f in used]))
     cards["DATE-OBS"] = _jd_to_date_obs(median_jd)
@@ -352,7 +508,13 @@ def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
             f"field rotation over the session: {field_rotation:.2f} deg "
             f"(source: {rotation_source}, ~{displacement_px:.1f} px at the corner)"
         )
-    if derotate:
+    if registered or n_registered:
+        hdu.header["HISTORY"] = (
+            f"star-registered {n_registered}/{len(datas)} subs into the reference "
+            "frame (similarity fit on matched bright stars, affine warp) before "
+            "the median"
+        )
+    elif derotate:
         hdu.header["HISTORY"] = (
             f"derotated {len(datas)} subs to a common field rotation before the "
             f"median (max per-sub derotation {max_derotation:.2f} deg)"
@@ -372,4 +534,6 @@ def stack_session_subs(project: Any, session_id: Any) -> StackSubsResult:
         derotated=derotate,
         rotation_source=rotation_source,
         max_derotation_deg=max_derotation,
+        registered=registered,
+        n_registered=n_registered,
     )

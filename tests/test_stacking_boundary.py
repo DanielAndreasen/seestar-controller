@@ -61,16 +61,24 @@ def test_stacking_public_api_exports():
         assert hasattr(stacking, name), f"stacking.{name} missing"
     assert set(stacking.__all__) == {
         "DEROTATE_THRESHOLD_PX",
+        "REGISTER_MATCH_PX",
+        "REGISTER_MAX_STARS",
+        "REGISTER_MIN_STARS",
         "SkippedSub",
         "StackSubsError",
         "StackSubsResult",
         "derotate_array",
+        "detect_peaks",
+        "estimate_shift_fft",
+        "fit_similarity",
         "header_rotation_deg",
+        "match_nearest",
         "max_rotation_displacement_px",
         "median_combine",
         "rotation_exceeds_threshold",
         "stack_session_subs",
         "total_field_rotation_deg",
+        "warp_to_reference",
     }
     # the key names are the documented API
     assert callable(stacking.median_combine)
