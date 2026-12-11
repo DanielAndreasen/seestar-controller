@@ -1,6 +1,6 @@
 # 02: isochrone overlay panel on the H-R diagram page
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 **Type:** task
 
