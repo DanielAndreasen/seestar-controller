@@ -1,6 +1,6 @@
 # 04: the isochrone's giant / asymptotic branch is clipped out of the default view
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 **Type:** task
 
