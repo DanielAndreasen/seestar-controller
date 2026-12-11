@@ -1,6 +1,6 @@
 # 03: fit the isochrone to the CMD points (age / [Fe/H] / distance modulus)
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 **Type:** task
 
