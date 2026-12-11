@@ -1,6 +1,6 @@
 # 01: H-R diagram page drives the whole stack -> cross-match -> plot workflow
 
-**Status:** ready-for-agent
+**Status:** fixed in bebc3c0 (merged to master)
 
 **Type:** task
 
