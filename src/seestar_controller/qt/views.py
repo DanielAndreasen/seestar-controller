@@ -388,7 +388,9 @@ def build_view(
     controller is created when omitted); ``hr_diagram_controller`` is
     forwarded to the H-R diagram page (pyside6-migration ticket 09 — a fresh
     controller is created when omitted, so the page also constructs
-    standalone); ``drift_controller`` / ``app_state`` / ``on_open_settings``
+    standalone; ``show_view`` is forwarded to it too, hr-workflow ticket 01 —
+    the page's "Go to Projects" empty-state button); ``drift_controller`` /
+    ``app_state`` / ``on_open_settings``
     are forwarded to the Observe page's ticket-10 sections (the night-timeline
     view reads the observing site from ``app_state``'s live settings and
     forwards ``on_open_settings`` to its unset-site Open Settings button; the
@@ -506,6 +508,10 @@ def build_view(
         kwargs = {}
         if hr_diagram_controller is not None:
             kwargs["hr_diagram_controller"] = hr_diagram_controller
+        if show_view is not None:
+            # hr-workflow ticket 01: the page's "Go to Projects" empty-state
+            # button switches the window's view
+            kwargs["show_view"] = show_view
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtHrDiagramPage(**kwargs)

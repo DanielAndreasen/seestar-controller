@@ -296,7 +296,12 @@ def test_refresh_button_runs_on_worker_thread(qapp, selected_view, controller, p
     assert view.png_bytes(CMD)
 
 
-def test_stack_dropdown_selects_on_worker_thread(qapp, controller, project):
+def test_stack_dropdown_lists_frames_and_auto_selects_crossmatched(
+    qapp, controller, project
+):
+    """hr-workflow ticket 01: the dropdown lists ALL the project's frames
+    with their match status, and with nothing selected the view auto-selects
+    the first cross-matched frame (worker thread -> rendered pages)."""
     from seestar_controller.qt.hr_diagram_view import HrDiagramView
 
     _, frame = project
@@ -305,14 +310,19 @@ def test_stack_dropdown_selects_on_worker_thread(qapp, controller, project):
     view = HrDiagramView(controller, invoke_on_main=invoke_on_main)
     try:
         pump(qapp)
-        assert view.stack.currentIndex() == 0
-        assert "Select a cross-matched stack" in view.placeholder_label.text()
-        view.stack_dropdown.setCurrentIndex(0)  # currentIndexChanged -> worker
+        assert view.stack_dropdown.count() == 1
+        assert "matched" in view.stack_dropdown.itemText(0)
+        assert "not cross-matched" not in view.stack_dropdown.itemText(0)
+        assert view.stack_dropdown.itemData(0) == frame.id
+        # auto-select: the cross-matched frame is selected + rendered
         assert wait_until(
             qapp, lambda: controller.frame_id == frame.id and bool(view.png_bytes(CMD))
         )
         assert view.stack.currentIndex() == 1
+        assert view.stack_dropdown.currentIndex() == 0
         assert _png_size(view.png_bytes(CMD)) == (DEFAULT_WIDTH_PX, DEFAULT_HEIGHT_PX)
+        # a cross-matched frame does NOT show the prepare panel
+        assert view.prepare_panel.isHidden()
     finally:
         view.deleteLater()
 
@@ -455,3 +465,141 @@ def test_canvas_mouse_coords_scaled_by_device_pixel_ratio(qapp, view, monkeypatc
     x, y = canvas._logical(100.0, 200.0)
     assert x == 50.0
     assert y == float(canvas.height()) - 100.0
+
+
+# --- hr-workflow ticket 01: guided stack -> cross-match -> plot -------------------
+
+
+class _FakeCrossmatch:
+    """A duck-typed standalone cross-match controller capturing the calls."""
+
+    def __init__(self):
+        self.project = None
+        self.calls = []
+        self.radius_arcsec = 1.5
+        self.g_limit = 20.0
+
+    def set_project(self, project):
+        self.project = project
+
+    def select_stack(self, frame_id):
+        self.calls.append(("select", frame_id))
+
+    def run_crossmatch(self, *, radius_arcsec=None, g_limit=None):
+        self.calls.append(("run", radius_arcsec, g_limit))
+
+        class _Snap:
+            error = None
+            status = "ok"
+
+        return _Snap()
+
+
+def test_prepare_panel_runs_crossmatch_inline_on_unmatched_frame(qapp, controller, project):
+    from seestar_controller import store
+    from seestar_controller.qt.hr_diagram_view import HrDiagramView
+
+    p, frame = project
+    session_id = store.list_frames(p)[0].session_id
+    raw = store.store_frame(
+        p, session_id, store.KIND_STACK, _fits_bytes("2026-11-20T22:05:00.000")
+    )
+    controller.refresh_stacks()  # re-list: now both frames appear
+    pump(qapp)
+    fake = _FakeCrossmatch()
+    view = HrDiagramView(
+        controller,
+        invoke_on_main=invoke_on_main,
+        crossmatch_controller=fake,  # ty: ignore[invalid-argument-type]  # duck-typed fake
+    )
+    try:
+        pump(qapp)
+        # auto-selects the cross-matched frame first; both frames listed
+        assert wait_until(qapp, lambda: controller.frame_id == frame.id)
+        assert view.stack_dropdown.count() == 2
+        texts = [view.stack_dropdown.itemText(i) for i in range(2)]
+        assert any("matched" in t and "not cross-matched" not in t for t in texts)
+        assert any("not cross-matched" in t for t in texts)
+        # the standalone cross-match controller was synced to the project
+        assert fake.project is p
+        # select the un-cross-matched frame -> the prepare panel appears
+        idx = next(i for i, t in enumerate(texts) if "not cross-matched" in t)
+        assert view.stack_dropdown.itemData(idx) == raw.id
+        view.stack_dropdown.setCurrentIndex(idx)
+        assert wait_until(qapp, lambda: controller.frame_id == raw.id)
+        assert wait_until(qapp, lambda: not view.busy)  # worker done, busy cleared
+        pump(qapp)
+        assert not view.prepare_panel.isHidden()
+        assert view.stack.currentIndex() == 1
+        # run the cross-match inline with the spin values
+        view.radius_spin.setValue(2.5)
+        view.g_limit_spin.setValue(19.0)
+        selects = []
+        orig_select = controller.select_stack
+
+        def spy(frame_id):
+            selects.append(frame_id)
+            return orig_select(frame_id)
+
+        controller.select_stack = spy  # instance attribute shadows the method
+        view.crossmatch_button.click()
+        assert wait_until(
+            qapp, lambda: ("run", 2.5, 19.0) in fake.calls and ("select", raw.id) in fake.calls
+        )
+        # on success the H-R controller was refreshed + the frame re-selected
+        # (the spy was installed after the manual dropdown selection, so one
+        # recorded select IS the post-crossmatch re-select; the fake persisted
+        # nothing, so the panel stays and the status falls back to the
+        # refreshed "no cross-match table" line)
+        assert wait_until(qapp, lambda: raw.id in selects)
+        pump(qapp)
+        assert controller.frame_id == raw.id
+        assert not view.prepare_panel.isHidden()
+        assert "no cross-match table" in view.status_label.text()
+    finally:
+        view.deleteLater()
+
+
+def test_prepare_panel_hidden_for_crossmatched_frame(qapp, selected_view):
+    view = selected_view
+    pump(qapp)
+    assert view.stack.currentIndex() == 1
+    assert view.prepare_panel.isHidden()
+
+
+def test_empty_states_guide_to_projects(qapp, tmp_path):
+    """hr-workflow ticket 01: actionable empty states — no project and a
+    project without frames both explain the next step and offer the
+    "Go to Projects" button (wired to ``show_view``)."""
+    from seestar_controller import store
+    from seestar_controller.qt.hr_diagram_view import HrDiagramView
+
+    ctl = HrDiagramController(
+        invoke_on_main=invoke_on_main,
+        isochrone_fetcher=_raising_fetcher,
+        cache_dir=tmp_path / "iso-cache",
+    )
+    shown = []
+    view = HrDiagramView(
+        ctl, invoke_on_main=invoke_on_main, show_view=lambda vid: shown.append(vid)
+    )
+    try:
+        pump(qapp)
+        assert view.stack.currentIndex() == 0
+        assert "No project open" in view.placeholder_label.text()
+        assert not view.goto_projects_button.isHidden()
+        view.goto_projects_button.click()
+        assert shown == ["projects"]
+        # a project without any frames
+        p = store.create_project("Empty", root=tmp_path / "projects")
+        try:
+            ctl.set_project(p)
+            pump(qapp)
+            assert view.stack.currentIndex() == 0
+            assert "No frames" in view.placeholder_label.text()
+            assert "Stack subs" in view.placeholder_label.text()
+            assert not view.goto_projects_button.isHidden()
+        finally:
+            p.close()
+    finally:
+        view.deleteLater()

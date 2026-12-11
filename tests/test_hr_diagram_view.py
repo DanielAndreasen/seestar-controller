@@ -344,16 +344,56 @@ def test_controller_without_project():
     ctl = HrDiagramController()
     snap = ctl.snapshot
     assert snap.project_name is None
-    assert snap.stacks == () and snap.frame_id is None and snap.table == ()
+    assert snap.stacks == () and snap.frames == () and snap.frame_id is None and snap.table == ()
     assert snap.image is None and snap.image_size is None and snap.overlay == ()
     with pytest.raises(HrError):
         ctl.refresh_stacks()
+    with pytest.raises(HrError):
+        ctl.refresh_frames()
     with pytest.raises(HrError):
         ctl.select_stack(1)
     with pytest.raises(HrError):
         ctl.refresh()
     with pytest.raises(HrError):
         ctl.export_table("/tmp/never.csv")
+
+
+def test_controller_lists_all_frames_stacks_first(tmp_path):
+    """hr-workflow ticket 01: the snapshot carries ALL the project's frames
+    (stacks first) for the stack picker, and an un-cross-matched frame can be
+    selected (empty table, 'no cross-match table' status)."""
+    from seestar_controller import store
+
+    project = store.create_project("M 42", root=tmp_path / "projects")
+    try:
+        session_id = store.start_session(project, datetime(2026, 11, 20, 22, 0, 0, tzinfo=UTC))
+        sub1 = store.store_frame(
+            project, session_id, store.KIND_SUB, _fits_bytes("2026-11-20T21:59:00.000")
+        )
+        stack = store.store_frame(
+            project, session_id, store.KIND_STACK, _fits_bytes("2026-11-20T22:00:00.000")
+        )
+        sub2 = store.store_frame(
+            project, session_id, store.KIND_SUB, _fits_bytes("2026-11-20T22:01:00.000")
+        )
+        store.save_crossmatch(project, stack.id, cluster_table())
+        ctl = HrDiagramController(
+            project, isochrone_fetcher=_raising_fetcher, cache_dir=tmp_path / "c"
+        )
+        # set_project re-listed both the cross-matched stacks AND all frames
+        assert [s.frame_id for s in ctl.stacks] == [stack.id]
+        assert [f.id for f in ctl.frames] == [stack.id, sub1.id, sub2.id]  # stacks first
+        assert [f.id for f in ctl.snapshot.frames] == [stack.id, sub1.id, sub2.id]
+        # refresh_frames re-lists and returns them (and keeps the stacks list)
+        assert [f.id for f in ctl.refresh_frames()] == [stack.id, sub1.id, sub2.id]
+        assert [s.frame_id for s in ctl.stacks] == [stack.id]
+        # selecting an UN-cross-matched frame works and reports the empty table
+        snap = ctl.select_stack(sub1.id)
+        assert snap.frame_id == sub1.id
+        assert snap.table == ()
+        assert "no cross-match table" in (snap.status or "")
+    finally:
+        project.close()
 
 
 def test_controller_select_stack_snapshot(controller, project):

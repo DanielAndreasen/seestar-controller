@@ -13,7 +13,9 @@ network.
 What lives here:
 
 - :class:`HrDiagramSnapshot` — the frozen snapshot the widget renders:
-  the project name, the cross-matched stacks, the selected stack's label,
+  the project name, the cross-matched stacks, ALL the project's frames
+  (stacks first — the stack picker's source, hr-workflow ticket 01), the
+  selected stack's label,
   the raw cross-match table, the membership, the CMD + H-R points, the
   persisted isochrone params, the isochrone overlay points, the tone-mapped
   stack image (PIL) + its original pixel size, a status line, and the last
@@ -200,6 +202,9 @@ class HrDiagramSnapshot:
     - ``stacks`` — the project's cross-matched stacks
       (:class:`~seestar_controller.store.crossmatch.CrossmatchedStack`
       summaries, ordered by frame id);
+    - ``frames`` — ALL the project's frames (any kind, stacks first) for the
+      page's stack picker, so an un-cross-matched stack can be selected and
+      cross-matched in place (hr-workflow ticket 01);
     - ``frame_id`` — the selected stack's frame id (None when none);
     - ``stack_label`` — the selected stack's one-line label (None when none);
     - ``table`` — the selected stack's cross-match rows (empty when none);
@@ -221,6 +226,7 @@ class HrDiagramSnapshot:
 
     project_name: str | None
     stacks: tuple[CrossmatchedStack, ...]
+    frames: tuple[Frame, ...]
     frame_id: int | None
     stack_label: str | None
     table: tuple[Any, ...]
@@ -258,9 +264,9 @@ class HrDiagramController:
       cache dir).
 
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
-    :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh_stacks`,
-    :meth:`select_stack`, :meth:`refresh`, :meth:`export_table`, and
-    listeners with frozen snapshots.
+    :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh_stacks` /
+    :meth:`refresh_frames`, :meth:`select_stack`, :meth:`refresh`,
+    :meth:`export_table`, and listeners with frozen snapshots.
 
     Documented choice: the snapshot keeps the stack image at FULL resolution
     (``image_size`` == the image's pixel grid == the crossmatch ``x`` / ``y``
@@ -287,6 +293,7 @@ class HrDiagramController:
         self._listeners: list[HrDiagramListener] = []
         self._db_thread_id: int | None = None
         self._stacks: tuple[CrossmatchedStack, ...] = ()
+        self._frames: tuple[Frame, ...] = ()
         self._frame_id: int | None = None
         self._stack_label: str | None = None
         self._table: tuple[Any, ...] = ()
@@ -335,6 +342,7 @@ class HrDiagramController:
             self._db_thread_id = threading.get_ident()
         with self._lock:
             self._stacks = ()
+            self._frames = ()
             self._clear_stack()
         if project is not None:
             try:
@@ -420,6 +428,53 @@ class HrDiagramController:
         return self._stacks
 
     @property
+    def frames(self) -> tuple[Frame, ...]:
+        """ALL the current project's frames (any kind, stacks first —
+        hr-workflow ticket 01: the stack picker lists every frame so an
+        un-cross-matched one can be prepared in place)."""
+        return self._frames
+
+    def _refresh_lists(self) -> None:
+        """(Re-)list the project's cross-matched stacks AND all its frames
+        via the store (stacks first, stable within a kind). Caller-visible
+        state only; does NOT emit (the public refresh_* methods do). Raises
+        :class:`HrError` when no project is set or a store call fails."""
+        project = self._require_project()
+        try:
+            stacks = self._call_store(lambda: tuple(list_crossmatched_stacks(project)))
+            frames = self._call_store(lambda: tuple(list_frames(project)))
+        except Exception as exc:
+            raise HrError(
+                f"cannot list the stacks of project {project.name!r}: {exc}"
+            ) from exc
+        # stacks first; sorted() is stable, so list_frames' order (by jd)
+        # is kept within each group
+        frames = tuple(sorted(frames, key=lambda f: f.kind != "stack"))
+        with self._lock:
+            self._stacks = stacks
+            self._frames = frames
+            self._error = None
+
+    def refresh_stacks(self) -> tuple[CrossmatchedStack, ...]:
+        """(Re-)list the project's cross-matched frames via the store — any
+        kind (a solved + cross-matched sub included, sub-frames ticket 02);
+        also re-lists :attr:`frames`. Notifies and returns the cross-matched
+        stacks. Raises :class:`HrError` when no project is set or the store
+        call fails."""
+        self._refresh_lists()
+        self._emit(self.snapshot)
+        return self._stacks
+
+    def refresh_frames(self) -> tuple[Frame, ...]:
+        """(Re-)list ALL the project's frames (stacks first) — the stack
+        picker's source; also re-lists :attr:`stacks`. Notifies and returns
+        the frames. Raises :class:`HrError` when no project is set or the
+        store call fails."""
+        self._refresh_lists()
+        self._emit(self.snapshot)
+        return self._frames
+
+    @property
     def frame_id(self) -> int | None:
         """The selected stack's frame id (None when none)."""
         return self._frame_id
@@ -428,24 +483,6 @@ class HrDiagramController:
     def stack_label(self) -> str | None:
         """The one-line label of the selected stack (None when none)."""
         return self._stack_label
-
-    def refresh_stacks(self) -> tuple[CrossmatchedStack, ...]:
-        """(Re-)list the project's cross-matched frames via the store — any
-        kind (a solved + cross-matched sub included, sub-frames ticket 02);
-        notifies and returns them. Raises :class:`HrError` when no project
-        is set or the store call fails."""
-        project = self._require_project()
-        try:
-            stacks = self._call_store(lambda: tuple(list_crossmatched_stacks(project)))
-        except Exception as exc:
-            raise HrError(
-                f"cannot list the cross-matched stacks of project {project.name!r}: {exc}"
-            ) from exc
-        with self._lock:
-            self._stacks = stacks
-            self._error = None
-        self._emit(self.snapshot)
-        return self._stacks
 
     def select_stack(self, frame_id: int) -> HrDiagramSnapshot:
         """Select the cross-matched frame with frame id ``frame_id`` — any
@@ -557,6 +594,7 @@ class HrDiagramController:
             return HrDiagramSnapshot(
                 project_name=project.name if project is not None else None,
                 stacks=self._stacks,
+                frames=self._frames,
                 frame_id=self._frame_id,
                 stack_label=self._stack_label,
                 table=self._table,

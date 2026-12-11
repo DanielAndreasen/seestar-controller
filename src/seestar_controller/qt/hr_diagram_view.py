@@ -52,6 +52,17 @@ Qt counterparts of the GTK widgets:
 :class:`~seestar_controller.hr_diagram.controller.HrDiagramController` (the
 app owns one shared instance, following the shared viewer controller; the
 window passes it down via :func:`seestar_controller.qt.views.build_view`).
+
+hr-workflow ticket 01 — the page drives the whole
+stack -> cross-match -> diagram pipeline in place: the stack dropdown lists
+ALL the project's frames (stacks first, each labeled with its cross-match
+status); selecting a frame without a persisted cross-match shows an inline
+prepare panel (match radius / Gaia G limit / "Cross-match with Gaia") that
+runs a STANDALONE :class:`~seestar_controller.gaia.overlay.CrossmatchController`
+(not the viewer-following shared one) on a worker thread and then refreshes
++ plots; the empty states are actionable ("Go to Projects" switches to the
+Projects view via ``show_view``).
+
 Long operations (Refresh, stack selection) run on a daemon worker thread
 with the busy flag committed when the work starts; listener notifications
 that arrive from a worker thread are marshalled onto the Qt main thread
@@ -78,6 +89,7 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -89,6 +101,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from seestar_controller.gaia.matching import DEFAULT_MATCH_RADIUS_ARCSEC
+from seestar_controller.gaia.overlay import (
+    DEFAULT_G_LIMIT,
+    MAX_G_LIMIT,
+    MAX_MATCH_RADIUS_ARCSEC,
+    MIN_G_LIMIT,
+    MIN_MATCH_RADIUS_ARCSEC,
+    CrossmatchController,
+)
 from seestar_controller.hr_diagram.controller import (
     HrDiagramController,
     HrDiagramSnapshot,
@@ -342,6 +363,8 @@ class HrDiagramView(QWidget):
         hr_diagram_controller: HrDiagramController | None = None,
         *,
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
+        crossmatch_controller: CrossmatchController | None = None,
+        show_view: Any = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -349,6 +372,16 @@ class HrDiagramView(QWidget):
             hr_diagram_controller = HrDiagramController(invoke_on_main=invoke_on_main)
         self._controller = hr_diagram_controller
         self._invoke_on_main = invoke_on_main or _qt_invoke_on_main
+        self._show_view = show_view
+        # hr-workflow ticket 01: a STANDALONE cross-match controller (no viewer
+        # attached — the shared app-level one follows the viewer's open frame
+        # and would fight this page); its project is synced from the H-R
+        # controller's project on every snapshot render.
+        self._crossmatch = crossmatch_controller or CrossmatchController(
+            invoke_on_main=self._invoke_on_main
+        )
+        self._cm_frame_id: int | None = None
+        self._cm_error: str | None = None
         self._main_thread_id = threading.get_ident()
         self._busy = False
         self._updating = False  # guard against programmatic signal loops
@@ -414,11 +447,65 @@ class HrDiagramView(QWidget):
         header.addStretch(1)
         layout.addLayout(header)
 
-        # body: the plot pages + the stack image, or the placeholder
-        self._placeholder_label = QLabel("No cross-matched stack selected")
+        # prepare panel (hr-workflow ticket 01): shown when the selected
+        # frame has no persisted Gaia cross-match yet — run the cross-match
+        # right here instead of jumping to the Enhance view
+        self._prepare_panel = QWidget()
+        prepare = QHBoxLayout(self._prepare_panel)
+        prepare.setContentsMargins(0, 0, 0, 0)
+        self._prepare_label = QLabel("This frame has no Gaia cross-match yet")
+        self._prepare_label.setStyleSheet("color: #9a9996;")
+        prepare.addWidget(self._prepare_label)
+        prepare.addWidget(QLabel("r (\u2033)"))
+        self._radius_spin = QDoubleSpinBox()
+        self._radius_spin.setToolTip("Match radius in arcseconds")
+        self._radius_spin.setRange(MIN_MATCH_RADIUS_ARCSEC, MAX_MATCH_RADIUS_ARCSEC)
+        self._radius_spin.setSingleStep(0.1)
+        self._radius_spin.setDecimals(1)
+        self._radius_spin.setValue(
+            getattr(self._crossmatch, "radius_arcsec", None) or DEFAULT_MATCH_RADIUS_ARCSEC
+        )
+        prepare.addWidget(self._radius_spin)
+        prepare.addWidget(QLabel("G <"))
+        self._g_limit_spin = QDoubleSpinBox()
+        self._g_limit_spin.setToolTip("Gaia G magnitude limit")
+        self._g_limit_spin.setRange(MIN_G_LIMIT, MAX_G_LIMIT)
+        self._g_limit_spin.setSingleStep(0.5)
+        self._g_limit_spin.setDecimals(1)
+        self._g_limit_spin.setValue(
+            getattr(self._crossmatch, "g_limit", None) or DEFAULT_G_LIMIT
+        )
+        prepare.addWidget(self._g_limit_spin)
+        self._crossmatch_button = QPushButton("Cross-match with Gaia")
+        self._crossmatch_button.setToolTip(
+            "Detect the sources on this frame, query Gaia DR3 around the field "
+            "(cache-first), cross-match, save the table, then plot the diagram"
+        )
+        self._crossmatch_button.clicked.connect(self._on_crossmatch_clicked)
+        prepare.addWidget(self._crossmatch_button)
+        prepare.addStretch(1)
+        self._prepare_panel.setVisible(False)
+        layout.addWidget(self._prepare_panel)
+
+        # body: the plot pages + the stack image, or the placeholder page
+        # (hr-workflow ticket 01: actionable empty states with a
+        # "Go to Projects" shortcut)
+        self._placeholder_label = QLabel("No project open")
         self._placeholder_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder_label.setStyleSheet("color: #9a9996;")
         self._placeholder_label.setWordWrap(True)
+        self._goto_projects_button = QPushButton("Go to Projects")
+        self._goto_projects_button.setToolTip(
+            "Switch to the Projects view (open a project / Stack subs)"
+        )
+        self._goto_projects_button.clicked.connect(self._on_goto_projects)
+        placeholder_page = QWidget()
+        placeholder_layout = QVBoxLayout(placeholder_page)
+        placeholder_layout.setContentsMargins(0, 0, 0, 0)
+        placeholder_layout.addWidget(self._placeholder_label, stretch=1)
+        placeholder_layout.addWidget(
+            self._goto_projects_button, alignment=Qt.AlignmentFlag.AlignHCenter
+        )
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self._splitter = splitter
@@ -446,7 +533,7 @@ class HrDiagramView(QWidget):
         splitter.setSizes(SPLITTER_SIZES)
 
         self._stack = QStackedWidget()
-        self._stack.addWidget(self._placeholder_label)  # index 0
+        self._stack.addWidget(placeholder_page)  # index 0
         self._stack.addWidget(splitter)  # index 1
         self._stack.setCurrentIndex(0)
         layout.addWidget(self._stack, stretch=1)
@@ -537,6 +624,33 @@ class HrDiagramView(QWidget):
     @property
     def stack_dropdown(self) -> QComboBox:
         return self._stack_dropdown
+
+    @property
+    def crossmatch_controller(self) -> Any:
+        """The standalone cross-match controller driving the prepare panel."""
+        return self._crossmatch
+
+    @property
+    def prepare_panel(self) -> QWidget:
+        """The inline cross-match panel (visible for an un-cross-matched
+        selected frame)."""
+        return self._prepare_panel
+
+    @property
+    def crossmatch_button(self) -> QPushButton:
+        return self._crossmatch_button
+
+    @property
+    def radius_spin(self) -> QDoubleSpinBox:
+        return self._radius_spin
+
+    @property
+    def g_limit_spin(self) -> QDoubleSpinBox:
+        return self._g_limit_spin
+
+    @property
+    def goto_projects_button(self) -> QPushButton:
+        return self._goto_projects_button
 
     @property
     def busy(self) -> bool:
@@ -673,7 +787,8 @@ class HrDiagramView(QWidget):
         self._run_async(lambda: self._controller.refresh())
 
     def _on_stack_selected(self, index: int) -> None:
-        """Stack dropdown: select the chosen cross-matched stack on a worker
+        """Stack dropdown: select the chosen frame (any kind — a frame
+        without a cross-match table shows the prepare panel) on a worker
         thread."""
         if self._updating:
             return
@@ -681,6 +796,60 @@ class HrDiagramView(QWidget):
             return
         frame_id = self._stack_frame_ids[index]
         self._run_async(lambda: self._controller.select_stack(frame_id))
+
+    def _on_goto_projects(self) -> None:
+        """"Go to Projects" button: switch the app window to the Projects
+        view (via the injected ``show_view``)."""
+        if self._show_view is not None:
+            self._show_view("projects")
+
+    def _on_crossmatch_clicked(self) -> None:
+        """Cross-match button (prepare panel): run the Gaia cross-match on the
+        selected frame on a worker thread via the standalone cross-match
+        controller, then refresh + plot the diagram."""
+        index = self._stack_dropdown.currentIndex()
+        if index < 0 or index >= len(self._stack_frame_ids):
+            return
+        frame_id = self._stack_frame_ids[index]
+        self._cm_frame_id = frame_id
+        self._cm_error = None
+        radius = self._radius_spin.value()
+        g_limit = self._g_limit_spin.value()
+
+        def work() -> None:
+            try:
+                self._crossmatch.select_stack(frame_id)
+                snapshot = self._crossmatch.run_crossmatch(
+                    radius_arcsec=radius, g_limit=g_limit
+                )
+                self._cm_error = snapshot.error
+            except Exception as exc:  # surfaced in the status, never crash  # noqa: BLE001
+                self._cm_error = f"{type(exc).__name__}: {exc}"
+
+        self._run_async(work, on_done=self._on_crossmatch_done)
+
+    def _on_crossmatch_done(self) -> None:
+        """The cross-match worker finished: on success refresh the H-R
+        controller (the frame now has a persisted table) and re-select it
+        so the diagram plots immediately; on failure show the error (with a
+        solve hint when the frame has no WCS)."""
+        frame_id = self._cm_frame_id
+        if self._cm_error is not None:
+            hint = (
+                " — solve the frame first (Enhance view, Solve panel)"
+                if "wcs" in self._cm_error.lower()
+                else ""
+            )
+            self._set_status(f"cross-match failed: {self._cm_error}{hint}", error=True)
+            return
+        self._set_status("cross-match saved — plotting…", error=False)
+
+        def work() -> None:
+            self._controller.refresh_stacks()
+            if frame_id is not None:
+                self._controller.select_stack(frame_id)
+
+        self._run_async(work)
 
     def _on_errors_toggled(self, checked: bool) -> None:
         """Error-bar toggle: re-render both pages with/without the
@@ -773,12 +942,12 @@ class HrDiagramView(QWidget):
 
     # -- worker thread ---------------------------------------------------------------------
 
-    def _run_async(self, fn: Any) -> None:
+    def _run_async(self, fn: Any, on_done: Any = None) -> None:
         """Run ``fn`` on a daemon worker thread; the busy flag + the disabled
         Refresh button are committed HERE, when the work actually starts.
         The controller marshals the store calls + notifications through its
-        ``invoke_on_main``; the done callback comes back through
-        :meth:`_marshal` (the destroyed-widget guard)."""
+        ``invoke_on_main``; the done callback (plus the optional ``on_done``)
+        comes back through :meth:`_marshal` (the destroyed-widget guard)."""
         if self._busy:
             return
         self._busy = True
@@ -790,13 +959,15 @@ class HrDiagramView(QWidget):
             except Exception as exc:  # surfaced via the snapshot, never crash  # noqa: BLE001
                 logger.info("hr-diagram operation failed: %s", exc)
             finally:
-                self._marshal(self._on_work_done)
+                self._marshal(lambda: self._on_work_done(on_done))
 
         threading.Thread(target=work, name="seestar-qt-hr-diagram", daemon=True).start()
 
-    def _on_work_done(self) -> None:
+    def _on_work_done(self, on_done: Any = None) -> None:
         self._busy = False
         self._refresh_button.setEnabled(True)
+        if on_done is not None:
+            on_done()
 
     # -- controller listener ---------------------------------------------------------------
 
@@ -845,16 +1016,28 @@ class HrDiagramView(QWidget):
             kind: self._points_for(snapshot, kind) for kind in KINDS
         }
 
-        # the stack dropdown: one row per cross-matched stack
+        # keep the standalone cross-match controller on the same project
+        # (hr-workflow ticket 01)
+        project = self._controller.project
+        if project is not getattr(self._crossmatch, "project", None):
+            self._crossmatch.set_project(project)
+
+        # the stack dropdown: one row per project frame (stacks first),
+        # each labeled with its cross-match status (hr-workflow ticket 01)
         self._updating = True
         try:
             self._stack_dropdown.blockSignals(True)
             self._stack_dropdown.clear()
-            self._stack_frame_ids = tuple(s.frame_id for s in snapshot.stacks)
-            for s in snapshot.stacks:
-                self._stack_dropdown.addItem(
-                    f"{s.frame_id} · {s.matched_count}/{s.row_count} matched"
-                )
+            matched = {s.frame_id: s for s in snapshot.stacks}
+            self._stack_frame_ids = tuple(f.id for f in snapshot.frames)
+            for frame in snapshot.frames:
+                label = f"{frame.utc} — {frame.target or 'no target'} [{frame.kind}]"
+                if frame.id in matched:
+                    s = matched[frame.id]
+                    label += f" · {s.matched_count}/{s.row_count} matched"
+                else:
+                    label += " · not cross-matched"
+                self._stack_dropdown.addItem(label, frame.id)
             if snapshot.frame_id is not None and snapshot.frame_id in self._stack_frame_ids:
                 self._stack_dropdown.setCurrentIndex(
                     self._stack_frame_ids.index(snapshot.frame_id)
@@ -865,21 +1048,38 @@ class HrDiagramView(QWidget):
             self._stack_dropdown.blockSignals(False)
             self._updating = False
 
+        crossmatched_ids = {s.frame_id for s in snapshot.stacks}
         if snapshot.project_name is None:
             self._show_placeholder(
-                "No project open — open a project to see its H-R diagram"
+                "No project open — open or create one in the Projects view.",
+                goto=True,
             )
-        elif not snapshot.stacks:
+        elif not snapshot.frames:
             self._show_placeholder(
-                "No cross-matched stacks yet — run the Gaia cross-match on a stack first"
+                "No frames in this project yet — capture a session in the "
+                "Observe view, or stack a session's subs in the Projects view "
+                "(Stack subs).",
+                goto=True,
             )
-        elif snapshot.frame_id is None:
-            self._show_placeholder("Select a cross-matched stack above")
         else:
             self._stack.setCurrentIndex(1)
             for kind in KINDS:
                 self._render_page(kind)
             self._render_stack_image()
+            # the prepare panel shows exactly when the selected frame has no
+            # persisted cross-match table yet
+            self._prepare_panel.setVisible(
+                snapshot.frame_id is not None and snapshot.frame_id not in crossmatched_ids
+            )
+            if snapshot.frame_id is None and self._stack_frame_ids:
+                # nothing selected yet: auto-select the first cross-matched
+                # frame, else the first frame (which then shows the prepare
+                # panel)
+                target = next(
+                    (fid for fid in self._stack_frame_ids if fid in crossmatched_ids),
+                    self._stack_frame_ids[0],
+                )
+                self._run_async(lambda: self._controller.select_stack(target))
 
         if snapshot.error is not None:
             self._set_status(snapshot.error, error=True)
@@ -893,15 +1093,17 @@ class HrDiagramView(QWidget):
     def _points_for(self, snapshot: HrDiagramSnapshot, kind: str) -> tuple[HrPoint, ...]:
         return snapshot.cmd if kind == CMD else snapshot.hr
 
-    def _show_placeholder(self, text: str) -> None:
+    def _show_placeholder(self, text: str, *, goto: bool = False) -> None:
         self._png = {}
         for kind in KINDS:
             self._plots[kind].clear()
         self._stack_png = b""
         self._stack_image.clear()
         self._stack_marker_scale = 1.0
+        self._prepare_panel.setVisible(False)
         self._stack.setCurrentIndex(0)
         self._placeholder_label.setText(text)
+        self._goto_projects_button.setVisible(goto)
         self._set_status(text, error=False)
 
     # -- rendering ---------------------------------------------------------------------------
