@@ -672,3 +672,33 @@ def test_isochrone_spins_init_from_persisted_params(qapp, controller, project):
         )
     finally:
         view.deleteLater()
+
+
+# --- hr-workflow ticket 03: Fit isochrone button ---------------------------------------------------
+
+
+def test_fit_button_fits_persists_and_updates_spins(qapp, selected_view, controller, project):
+    from seestar_controller.store.isochrone import isochrone_params as store_params
+
+    view = selected_view
+    pump(qapp)
+    _, frame = project
+    assert controller.snapshot.fit_status is None
+    assert wait_until(qapp, lambda: not view.busy)
+    png_before = view.png_bytes(CMD)
+    view.fit_button.click()
+    assert wait_until(qapp, lambda: controller.snapshot.fit_status is not None)
+    assert wait_until(qapp, lambda: controller.snapshot.params is not None)
+    pump(qapp)
+    params = controller.snapshot.params
+    # the spins followed the fitted params (persisted via the store)
+    assert view.age_spin.value() == params.age
+    assert view.feh_spin.value() == params.feh
+    assert view.dist_mod_spin.value() == pytest.approx(params.dist_mod, abs=0.005)  # spin has 2 decimals
+    stored = store_params(project[0])
+    assert stored is not None
+    assert stored.age == params.age
+    # the overlay re-rendered the page and the status carries the fit line
+    assert wait_until(qapp, lambda: view.png_bytes(CMD) not in (b"", png_before))
+    assert "fit:" in view.status_label.text()
+    assert controller.frame_id == frame.id

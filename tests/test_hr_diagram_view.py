@@ -618,3 +618,34 @@ def test_controller_set_isochrone_params_without_project():
     ctl = HrDiagramController()
     with pytest.raises(HrError):
         ctl.set_isochrone_params(9.0, 0.0, 0.0)
+
+
+# --- hr-workflow ticket 03: fit_isochrone ------------------------------------------------------
+
+
+def test_controller_fit_isochrone_persists_and_reports(controller, project):
+    from seestar_controller.store.isochrone import isochrone_params as store_params
+
+    _, frame = project
+    ctl = controller
+    ctl.select_stack(frame.id)
+    assert ctl.snapshot.fit_status is None
+    snap = ctl.fit_isochrone()
+    # persisted + overlay rebuilt + selection kept + a fit line reported
+    assert snap.frame_id == frame.id
+    assert snap.params is not None
+    assert snap.overlay
+    assert snap.fit_status is not None and snap.fit_status.startswith("fit:")
+    assert "log(age/yr)=" in snap.fit_status and "dist mod=" in snap.fit_status
+    stored = store_params(project[0])
+    assert stored is not None
+    assert (stored.age, stored.feh, stored.dist_mod) == (
+        snap.params.age,
+        snap.params.feh,
+        snap.params.dist_mod,
+    )
+
+
+def test_controller_fit_isochrone_without_selection(controller):
+    with pytest.raises(HrError):
+        controller.fit_isochrone()

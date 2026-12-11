@@ -32,6 +32,8 @@ Modules:
   single HTTP boundary :func:`~.isochrone.fetch_isochrone_json` (fixed
   :data:`~.isochrone.PARSEC_ISOCHRONE_URL`), and the bundled fallback grid
   (:func:`~.isochrone.fallback_isochrone`);
+- :mod:`.fit` — hr-workflow ticket 03: :func:`~.fit.fit_isochrone` grid-fits the
+  bundled isochrone grid to the CMD points (age / [Fe/H] / distance modulus);
 - :mod:`.plot` — ticket 03 (pure): the diagram transform math
   (:class:`~.plot.DiagramGeometry` / :class:`~.plot.DiagramWindow` /
   :func:`~.plot.data_to_screen` / :func:`~.plot.zoom_window_at` /
@@ -75,6 +77,12 @@ from .export import (
     ExportError,
     export_table_csv,
 )
+from .fit import (
+    DEFAULT_MAX_COLOR_GAP,
+    DEFAULT_MIN_MATCHED,
+    IsochroneFit,
+    fit_isochrone,
+)
 from .isochrone import (
     PARSEC_ISOCHRONE_URL,
     IsochroneError,
@@ -109,6 +117,8 @@ __all__ = [
     "CMD",
     "CSV_HEADER",
     "DB_CALL_TIMEOUT_S",
+    "DEFAULT_MAX_COLOR_GAP",
+    "DEFAULT_MIN_MATCHED",
     "DEFAULT_PARALLAX_SNR",
     "DEFAULT_SIGMA_CLIP",
     "HR",
@@ -127,6 +137,7 @@ __all__ = [
     "HrPoint",
     "IsochroneError",
     "IsochroneFetchError",
+    "IsochroneFit",
     "IsochronePoint",
     "Membership",
     "abs_g_error",
@@ -136,6 +147,7 @@ __all__ = [
     "export_table_csv",
     "fallback_isochrone",
     "fetch_isochrone_json",
+    "fit_isochrone",
     "full_window",
     "hr_points",
     "isochrone",
