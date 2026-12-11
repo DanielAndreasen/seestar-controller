@@ -603,3 +603,72 @@ def test_empty_states_guide_to_projects(qapp, tmp_path):
             p.close()
     finally:
         view.deleteLater()
+
+
+# --- hr-workflow ticket 02: isochrone panel ----------------------------------------------------
+
+
+def test_isochrone_spins_persist_and_overlay_rerenders(qapp, selected_view, controller, project):
+    from seestar_controller.store.isochrone import isochrone_params as store_params
+
+    view = selected_view
+    pump(qapp)
+    assert controller.snapshot.params is None
+    png_before = view.png_bytes(CMD)
+    view.age_spin.setValue(9.5)
+    view.feh_spin.setValue(-0.5)
+    view.dist_mod_spin.setValue(12.0)
+    # the spins drive set_isochrone_params on a worker; dropped ticks while
+    # busy are re-applied — wait for the final values to land
+    assert wait_until(
+        qapp,
+        lambda: controller.snapshot.params is not None
+        and (controller.snapshot.params.age, controller.snapshot.params.feh,
+             controller.snapshot.params.dist_mod) == (9.5, -0.5, 12.0),
+    )
+    assert wait_until(qapp, lambda: controller.snapshot.overlay != ())
+    # the pages re-rendered WITH the overlay
+    assert wait_until(qapp, lambda: view.png_bytes(CMD) not in (b"", png_before))
+    # persisted in the project store
+    stored = store_params(project[0])
+    assert stored is not None
+    assert (stored.age, stored.feh, stored.dist_mod) == (9.5, -0.5, 12.0)
+
+
+def test_isochrone_checkbox_toggles_overlay_locally(qapp, selected_view, controller):
+    view = selected_view
+    pump(qapp)
+    controller.set_isochrone_params(9.0, 0.0, 0.0)  # main thread; fallback grid
+    pump(qapp)
+    assert controller.snapshot.overlay != ()
+    with_overlay = view.png_bytes(CMD)
+    view.isochrone_checkbox.setChecked(False)
+    pump(qapp)
+    assert view.png_bytes(CMD) not in (b"", with_overlay)
+    # the toggle is local — the persisted params are untouched
+    assert controller.snapshot.params is not None
+    view.isochrone_checkbox.setChecked(True)
+    pump(qapp)
+    assert view.png_bytes(CMD) == with_overlay
+
+
+def test_isochrone_spins_init_from_persisted_params(qapp, controller, project):
+    from seestar_controller.qt.hr_diagram_view import HrDiagramView
+    from seestar_controller.store.isochrone import set_isochrone_params as store_set
+
+    store_set(project[0], age=8.7, feh=-1.2, dist_mod=11.0)
+    controller.refresh_stacks()
+    pump(qapp)
+    view = HrDiagramView(controller, invoke_on_main=invoke_on_main)
+    try:
+        # the cross-matched frame is auto-selected -> select_stack loads the
+        # persisted params -> the spins follow
+        assert wait_until(qapp, lambda: controller.frame_id == project[1].id)
+        assert wait_until(
+            qapp,
+            lambda: view.age_spin.value() == 8.7
+            and view.feh_spin.value() == -1.2
+            and view.dist_mod_spin.value() == 11.0,
+        )
+    finally:
+        view.deleteLater()

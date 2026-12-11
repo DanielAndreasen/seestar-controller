@@ -63,6 +63,13 @@ runs a STANDALONE :class:`~seestar_controller.gaia.overlay.CrossmatchController`
 + plots; the empty states are actionable ("Go to Projects" switches to the
 Projects view via ``show_view``).
 
+hr-workflow ticket 02 — an isochrone row (log-age / [Fe/H] / distance-modulus
+spins + a visibility checkbox) persists the project's isochrone params via
+:meth:`~seestar_controller.hr_diagram.controller.HrDiagramController.set_isochrone_params`
+on a worker thread, so the PARSEC overlay (cache-first, bundled fallback
+offline) is drawn on both diagram pages — slide the age until the isochrone
+matches the cluster sequence.
+
 Long operations (Refresh, stack selection) run on a daemon worker thread
 with the busy flag committed when the work starts; listener notifications
 that arrive from a worker thread are marshalled onto the Qt main thread
@@ -88,6 +95,7 @@ from matplotlib.figure import Figure
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
@@ -115,6 +123,14 @@ from seestar_controller.hr_diagram.controller import (
     HrDiagramSnapshot,
 )
 from seestar_controller.hr_diagram.core import HrError, HrPoint
+from seestar_controller.hr_diagram.isochrone import (
+    MAX_AGE_LOG,
+    MAX_DIST_MOD,
+    MAX_FEH,
+    MIN_AGE_LOG,
+    MIN_DIST_MOD,
+    MIN_FEH,
+)
 from seestar_controller.hr_diagram.plot import (
     CMD,
     DEFAULT_HEIGHT_PX,
@@ -164,6 +180,12 @@ EXPORT_CSV_NAME = "crossmatch-table.csv"
 
 #: Splitter sizes at construction (left pages / right stack image).
 SPLITTER_SIZES = [560, 360]
+
+#: Default isochrone panel values (used until persisted params exist) —
+#: log10(age/yr) 9.0 = 1 Gyr, solar metallicity, zero distance modulus.
+DEFAULT_AGE_LOG = 9.0
+DEFAULT_FEH = 0.0
+DEFAULT_DIST_MOD = 0.0
 
 _STATUS_STYLES = {
     "error": "color: #c01c28;",
@@ -382,6 +404,13 @@ class HrDiagramView(QWidget):
         )
         self._cm_frame_id: int | None = None
         self._cm_error: str | None = None
+        self._show_overlay = True
+        self._iso_error: str | None = None
+        self._last_params: Any = None
+        # True while a spin-initiated persist run is in flight — the render
+        # must not clobber the user's in-progress spin edits with the older
+        # persisted params
+        self._iso_pending = False
         self._main_thread_id = threading.get_ident()
         self._busy = False
         self._updating = False  # guard against programmatic signal loops
@@ -486,6 +515,50 @@ class HrDiagramView(QWidget):
         prepare.addStretch(1)
         self._prepare_panel.setVisible(False)
         layout.addWidget(self._prepare_panel)
+
+        # isochrone overlay row (hr-workflow ticket 02): log-age / [Fe/H] /
+        # distance-modulus spins persisted per project + a local visibility
+        # checkbox — slide the age until the isochrone matches the sequence
+        self._iso_panel = QWidget()
+        iso = QHBoxLayout(self._iso_panel)
+        iso.setContentsMargins(0, 0, 0, 0)
+        self._iso_checkbox = QCheckBox("Isochrone")
+        self._iso_checkbox.setChecked(True)
+        self._iso_checkbox.setToolTip(
+            "Overlay the isochrone for the parameters below (persisted per "
+            "project; PARSEC fetch is disk-cached, bundled grid offline)"
+        )
+        self._iso_checkbox.toggled.connect(self._on_iso_toggled)
+        iso.addWidget(self._iso_checkbox)
+        iso.addWidget(QLabel("log(age/yr)"))
+        self._age_spin = QDoubleSpinBox()
+        self._age_spin.setToolTip("log10(age in years) — 6.0 .. 10.5")
+        self._age_spin.setRange(MIN_AGE_LOG, MAX_AGE_LOG)
+        self._age_spin.setSingleStep(0.05)
+        self._age_spin.setDecimals(2)
+        self._age_spin.setValue(DEFAULT_AGE_LOG)
+        self._age_spin.valueChanged.connect(self._on_iso_changed)
+        iso.addWidget(self._age_spin)
+        iso.addWidget(QLabel("[Fe/H]"))
+        self._feh_spin = QDoubleSpinBox()
+        self._feh_spin.setToolTip("Metallicity [Fe/H]")
+        self._feh_spin.setRange(MIN_FEH, MAX_FEH)
+        self._feh_spin.setSingleStep(0.1)
+        self._feh_spin.setDecimals(2)
+        self._feh_spin.setValue(DEFAULT_FEH)
+        self._feh_spin.valueChanged.connect(self._on_iso_changed)
+        iso.addWidget(self._feh_spin)
+        iso.addWidget(QLabel("dist mod"))
+        self._dist_mod_spin = QDoubleSpinBox()
+        self._dist_mod_spin.setToolTip("Distance modulus in mag")
+        self._dist_mod_spin.setRange(MIN_DIST_MOD, MAX_DIST_MOD)
+        self._dist_mod_spin.setSingleStep(0.1)
+        self._dist_mod_spin.setDecimals(2)
+        self._dist_mod_spin.setValue(DEFAULT_DIST_MOD)
+        self._dist_mod_spin.valueChanged.connect(self._on_iso_changed)
+        iso.addWidget(self._dist_mod_spin)
+        iso.addStretch(1)
+        layout.addWidget(self._iso_panel)
 
         # body: the plot pages + the stack image, or the placeholder page
         # (hr-workflow ticket 01: actionable empty states with a
@@ -651,6 +724,27 @@ class HrDiagramView(QWidget):
     @property
     def goto_projects_button(self) -> QPushButton:
         return self._goto_projects_button
+
+    @property
+    def isochrone_panel(self) -> QWidget:
+        """The isochrone overlay row."""
+        return self._iso_panel
+
+    @property
+    def isochrone_checkbox(self) -> QCheckBox:
+        return self._iso_checkbox
+
+    @property
+    def age_spin(self) -> QDoubleSpinBox:
+        return self._age_spin
+
+    @property
+    def feh_spin(self) -> QDoubleSpinBox:
+        return self._feh_spin
+
+    @property
+    def dist_mod_spin(self) -> QDoubleSpinBox:
+        return self._dist_mod_spin
 
     @property
     def busy(self) -> bool:
@@ -851,6 +945,49 @@ class HrDiagramView(QWidget):
 
         self._run_async(work)
 
+    def _on_iso_toggled(self, checked: bool) -> None:
+        """Isochrone checkbox: toggle the overlay locally (no store write)."""
+        self._show_overlay = checked
+        for kind in KINDS:
+            self._render_page(kind)
+
+    def _on_iso_changed(self, *_args: Any) -> None:
+        """A param spin changed: persist the params + rebuild the overlay on a
+        worker thread (the isochrone fetch may hit the network —
+        cache-first, bundled fallback offline)."""
+        if self._updating or self._controller.project is None:
+            return
+        age = self._age_spin.value()
+        feh = self._feh_spin.value()
+        dm = self._dist_mod_spin.value()
+        self._iso_error = None
+        self._iso_pending = True
+
+        def work() -> None:
+            try:
+                self._controller.set_isochrone_params(age, feh, dm)
+            except Exception as exc:  # surfaced in the status, never crash  # noqa: BLE001
+                self._iso_error = f"{type(exc).__name__}: {exc}"
+
+        self._run_async(work, on_done=self._on_iso_done)
+
+    def _on_iso_done(self) -> None:
+        if self._iso_error is not None:
+            self._iso_pending = False
+            self._set_status(f"isochrone failed: {self._iso_error}", error=True)
+            return
+        # a spin tick that arrived while a previous run was busy was dropped —
+        # re-apply if the spins still differ from the persisted params
+        params = self._controller.snapshot.params
+        if params is not None and (
+            params.age != self._age_spin.value()
+            or params.feh != self._feh_spin.value()
+            or params.dist_mod != self._dist_mod_spin.value()
+        ):
+            self._on_iso_changed()
+        else:
+            self._iso_pending = False
+
     def _on_errors_toggled(self, checked: bool) -> None:
         """Error-bar toggle: re-render both pages with/without the
         parallax-propagated magnitude errors."""
@@ -1022,6 +1159,21 @@ class HrDiagramView(QWidget):
         if project is not getattr(self._crossmatch, "project", None):
             self._crossmatch.set_project(project)
 
+        # the isochrone spins follow the persisted params when they changed —
+        # unless a spin-initiated persist run is in flight (then the spins are
+        # the newer source of truth and must not be clobbered)
+        if snapshot.params is not self._last_params:
+            self._last_params = snapshot.params
+            if not self._iso_pending:
+                self._updating = True
+                try:
+                    if snapshot.params is not None:
+                        self._age_spin.setValue(snapshot.params.age)
+                        self._feh_spin.setValue(snapshot.params.feh)
+                        self._dist_mod_spin.setValue(snapshot.params.dist_mod)
+                finally:
+                    self._updating = False
+
         # the stack dropdown: one row per project frame (stacks first),
         # each labeled with its cross-match status (hr-workflow ticket 01)
         self._updating = True
@@ -1124,7 +1276,7 @@ class HrDiagramView(QWidget):
             model = DiagramModel(
                 kind=kind,
                 points=points,
-                overlay=snapshot.overlay,
+                overlay=snapshot.overlay if self._show_overlay else (),
                 show_errors=self._show_errors,
                 highlighted=self._highlighted,
                 title=snapshot.stack_label or "",
