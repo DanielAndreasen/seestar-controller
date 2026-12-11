@@ -649,3 +649,28 @@ def test_controller_fit_isochrone_persists_and_reports(controller, project):
 def test_controller_fit_isochrone_without_selection(controller):
     with pytest.raises(HrError):
         controller.fit_isochrone()
+
+
+# --- hr-workflow ticket 04: the overlay (giant/asymptotic branch) is in the window --------
+
+
+def test_full_window_includes_the_overlay():
+    from seestar_controller.hr_diagram.isochrone import IsochronePoint
+
+    points = (_point(g=12.0, bp_rp=0.5), _point(g=18.0, bp_rp=2.5))
+    win_data = full_window(CMD, points)
+    # an overlay reaching much brighter (the giant/asymptotic branch)
+    overlay = (
+        IsochronePoint(bp_rp=0.1, abs_g=2.0, g=14.0),
+        IsochronePoint(bp_rp=3.6, abs_g=13.6, g=25.6),
+    )
+    win = full_window(CMD, points, overlay=overlay)
+    # the window now covers the overlay's bright end (and its color range)
+    assert win.y_min < 14.0 and win.x_max > 3.6
+    assert win.y_min < win_data.y_min  # extended past the data-only window
+    # overlay alone (no data points) still yields a real window, not DEFAULT_WINDOW
+    win_only = full_window(CMD, (), overlay=overlay)
+    assert win_only != DEFAULT_WINDOW and win_only.y_min < 14.0
+    # HR page uses abs_g of the overlay
+    win_hr = full_window(HR, points, overlay=overlay)
+    assert win_hr.y_min < 2.0
