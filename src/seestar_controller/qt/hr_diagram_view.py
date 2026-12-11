@@ -406,6 +406,7 @@ class HrDiagramView(QWidget):
         self._cm_error: str | None = None
         self._show_overlay = True
         self._iso_error: str | None = None
+        self._fit_error: str | None = None
         self._last_params: Any = None
         # True while a spin-initiated persist run is in flight — the render
         # must not clobber the user's in-progress spin edits with the older
@@ -557,6 +558,14 @@ class HrDiagramView(QWidget):
         self._dist_mod_spin.setValue(DEFAULT_DIST_MOD)
         self._dist_mod_spin.valueChanged.connect(self._on_iso_changed)
         iso.addWidget(self._dist_mod_spin)
+        self._fit_button = QPushButton("Fit isochrone")
+        self._fit_button.setToolTip(
+            "Grid-fit age / [Fe/H] / distance modulus of the bundled isochrone "
+            "grid to the selected stack's member CMD points; persists the "
+            "params and re-draws the overlay"
+        )
+        self._fit_button.clicked.connect(self._on_fit_clicked)
+        iso.addWidget(self._fit_button)
         iso.addStretch(1)
         layout.addWidget(self._iso_panel)
 
@@ -745,6 +754,10 @@ class HrDiagramView(QWidget):
     @property
     def dist_mod_spin(self) -> QDoubleSpinBox:
         return self._dist_mod_spin
+
+    @property
+    def fit_button(self) -> QPushButton:
+        return self._fit_button
 
     @property
     def busy(self) -> bool:
@@ -970,6 +983,26 @@ class HrDiagramView(QWidget):
                 self._iso_error = f"{type(exc).__name__}: {exc}"
 
         self._run_async(work, on_done=self._on_iso_done)
+
+    def _on_fit_clicked(self) -> None:
+        """Fit isochrone button: grid-fit age/[Fe/H]/dist-mod to the selected
+        stack's CMD points on a worker thread; the fitted params persist and
+        the overlay + spins follow via the snapshot render."""
+        if self._controller.project is None:
+            return
+        self._fit_error = None
+
+        def work() -> None:
+            try:
+                self._controller.fit_isochrone()
+            except Exception as exc:  # surfaced in the status, never crash  # noqa: BLE001
+                self._fit_error = f"{type(exc).__name__}: {exc}"
+
+        self._run_async(work, on_done=self._on_fit_done)
+
+    def _on_fit_done(self) -> None:
+        if self._fit_error is not None:
+            self._set_status(f"isochrone fit failed: {self._fit_error}", error=True)
 
     def _on_iso_done(self) -> None:
         if self._iso_error is not None:
@@ -1236,9 +1269,11 @@ class HrDiagramView(QWidget):
         if snapshot.error is not None:
             self._set_status(snapshot.error, error=True)
         elif snapshot.status is not None:
+            fit = f" · {snapshot.fit_status}" if snapshot.fit_status else ""
             self._set_status(
-                f"{snapshot.stack_label or ''} — {snapshot.status} — scroll to zoom, "
-                "drag to pan, double-click to reset, click a point to highlight the star",
+                f"{snapshot.stack_label or ''} — {snapshot.status}{fit} — scroll to "
+                "zoom, drag to pan, double-click to reset, click a point to "
+                "highlight the star",
                 error=False,
             )
 

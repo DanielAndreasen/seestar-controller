@@ -68,6 +68,7 @@ from __future__ import annotations
 import io
 import logging
 import math
+import statistics
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -97,6 +98,7 @@ from seestar_controller.store.project import Project
 
 from .core import HrError, HrPoint, Membership, cmd_points, hr_points, membership_filter
 from .export import export_table_csv
+from .fit import fit_isochrone
 from .isochrone import IsochroneError, IsochronePoint, check_isochrone_params, isochrone
 
 logger = logging.getLogger(__name__)
@@ -226,6 +228,8 @@ class HrDiagramSnapshot:
     - ``image_size`` — the original ``(width, height)`` pixel grid of the
       stack (the crossmatch ``x`` / ``y`` units), None when no image;
     - ``status`` — a short human-readable status, else None;
+    - ``fit_status`` — the last isochrone-fit result line (hr-workflow
+      ticket 03), else None;
     - ``error`` — the last error message, else None.
     """
 
@@ -243,6 +247,7 @@ class HrDiagramSnapshot:
     image: Image.Image | None
     image_size: tuple[int, int] | None
     status: str | None
+    fit_status: str | None
     error: str | None
 
 
@@ -271,8 +276,8 @@ class HrDiagramController:
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
     :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh_stacks` /
     :meth:`refresh_frames`, :meth:`select_stack`, :meth:`refresh`,
-    :meth:`set_isochrone_params`, :meth:`export_table`, and listeners with
-    frozen snapshots.
+    :meth:`set_isochrone_params`, :meth:`fit_isochrone`, :meth:`export_table`,
+    and listeners with frozen snapshots.
 
     Documented choice: the snapshot keeps the stack image at FULL resolution
     (``image_size`` == the image's pixel grid == the crossmatch ``x`` / ``y``
@@ -311,6 +316,7 @@ class HrDiagramController:
         self._image: Image.Image | None = None
         self._image_size: tuple[int, int] | None = None
         self._status: str | None = None
+        self._fit_status: str | None = None
         self._error: str | None = None
         if viewer_controller is not None:
             self.attach_viewer(viewer_controller)
@@ -609,6 +615,71 @@ class HrDiagramController:
         self._emit(self.snapshot)
         return self.snapshot
 
+    # -- isochrone fit -----------------------------------------------------------
+
+    def fit_isochrone(self) -> HrDiagramSnapshot:
+        """Fit the isochrone overlay params (``age``, ``feh``, ``dist_mod``)
+        to the SELECTED stack's points and persist them (hr-workflow
+        ticket 03): the H-R member points when any pass the parallax SNR cut
+        (absolute fit — pins the age), else the CMD member points (apparent
+        fit — age degenerate with dist_mod on a near-parallel grid); members
+        when a membership exists, else all points. The fit grid-searches the
+        bundled isochrone grid (:func:`~.fit.fit_isochrone` — offline,
+        deterministic), the result is
+        upserted into the project's ``isochrone_params`` row, the overlay is
+        rebuilt, a ``fit_status`` line is set, listeners are notified, and the
+        snapshot is returned. The stack selection is kept.
+
+        Raises :class:`HrError` when no project is set, no stack is selected /
+        has no points, or no grid entry matches (surfaced by the widget as the
+        status line). The fit itself runs on the CALLING thread (pure, no
+        store, no network)."""
+        project = self._require_project()
+        with self._lock:
+            frame_id = self._frame_id
+            cmd = self._cmd
+            hr = self._hr
+            membership = self._membership
+        if frame_id is None or not cmd:
+            raise HrError("no stack selected — select a cross-matched stack first")
+        members_cmd = tuple(p for p in cmd if membership is None or p.member) or cmd
+        members_hr = tuple(p for p in hr if membership is None or p.member) or hr
+        try:
+            if members_hr:
+                # H-R fit pins the age (the bundled grid's age offset is not
+                # absorbable without a distance modulus); the distance modulus
+                # comes from the members' g - abs_g (parallax-based)
+                fit = fit_isochrone(members_hr, absolute=True)
+                dms = [p.g - p.abs_g for p in members_hr if p.abs_g is not None]
+                if not dms:
+                    raise HrError("no member point with an absolute magnitude")
+                dist_mod = statistics.median(dms)
+            else:
+                # no parallax-significant points: apparent CMD fit (age is
+                # degenerate with dist_mod on a near-parallel grid, but feh
+                # and dm are still useful)
+                fit = fit_isochrone(members_cmd)
+                dist_mod = fit.dist_mod
+        except IsochroneError as exc:
+            raise HrError(str(exc)) from exc
+        params = self._call_store(
+            lambda: _store_set_isochrone_params(
+                project, age=fit.age, feh=fit.feh, dist_mod=dist_mod
+            )
+        )
+        overlay = self._build_overlay(params)
+        with self._lock:
+            self._params = params
+            self._overlay = overlay
+            self._fit_status = (
+                f"fit: log(age/yr)={fit.age:.2f}, [Fe/H]={fit.feh:.2f}, "
+                f"dist mod={dist_mod:.2f} — MAD {fit.score:.3f} mag "
+                f"over {fit.matched} pts"
+            )
+            self._error = None
+        self._emit(self.snapshot)
+        return self.snapshot
+
     # -- export -----------------------------------------------------------
 
     def export_table(self, path: str | Path) -> Path:
@@ -648,6 +719,7 @@ class HrDiagramController:
                 image=self._image,
                 image_size=self._image_size,
                 status=self._status,
+                fit_status=self._fit_status,
                 error=self._error,
             )
 
@@ -704,6 +776,7 @@ class HrDiagramController:
         self._image = None
         self._image_size = None
         self._status = None
+        self._fit_status = None
         self._error = None
 
     def _build_overlay(self, params: Any) -> tuple[IsochronePoint, ...]:

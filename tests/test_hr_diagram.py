@@ -38,7 +38,7 @@ HR_PACKAGE_DIR = Path(hr.__file__).resolve().parent
 
 #: The PURE hr_diagram modules — no ``gi``, no subprocess, no store import
 #: (subprocess-enforced).
-PURE_HR_MODULES = ("__init__", "core", "export", "isochrone", "plot")
+PURE_HR_MODULES = ("__init__", "core", "export", "fit", "isochrone", "plot")
 
 #: The STORE-BOUNDARY modules — no ``gi``, no subprocess, but they DO import
 #: :mod:`seestar_controller.store` (the same role as gaia.overlay).
@@ -539,19 +539,21 @@ def test_every_hr_diagram_module_is_pure_and_the_public_api_is_exported():
         assert hasattr(hr, name), f"hr_diagram.__all__ name {name} missing"
     assert not hasattr(hr, "_WIDGET_EXPORTS")
     assert set(hr.__all__) == {
-        "CMD", "CSV_HEADER", "DB_CALL_TIMEOUT_S", "DEFAULT_PARALLAX_SNR",
+        "CMD", "CSV_HEADER", "DB_CALL_TIMEOUT_S", "DEFAULT_MAX_COLOR_GAP",
+        "DEFAULT_MIN_MATCHED", "DEFAULT_PARALLAX_SNR",
         "DEFAULT_SIGMA_CLIP", "HR", "KINDS", "MAD_TO_SIGMA",
         "MIN_MEMBERSHIP_SAMPLE", "PARSEC_ISOCHRONE_URL", "DiagramGeometry",
         "DiagramModel", "DiagramWindow", "ExportError", "HrDiagramController",
         "HrDiagramListener", "HrDiagramSnapshot", "HrError",  # HrDiagramView removed in ticket 11
-        "HrPoint", "IsochroneError", "IsochroneFetchError", "IsochronePoint",
+        "HrPoint", "IsochroneError", "IsochroneFetchError", "IsochroneFit",
+        "IsochronePoint",
         "Membership", "absolute_g", "abs_g_error", "cmd_points",
         "data_to_screen", "export_table_csv", "fallback_isochrone",
-        "fetch_isochrone_json", "full_window", "hr_points", "isochrone",
-        "load_stack_image", "membership_filter", "nearest_point_by_pixel",
-        "pan_window", "point_at", "point_xy", "render_diagram_png",
-        "render_stack_png", "screen_to_data", "stack_image_scale",
-        "tonemap_gray", "zoom_window_at",
+        "fetch_isochrone_json", "fit_isochrone", "full_window", "hr_points",
+        "isochrone", "load_stack_image", "membership_filter",
+        "nearest_point_by_pixel", "pan_window", "point_at", "point_xy",
+        "render_diagram_png", "render_stack_png", "screen_to_data",
+        "stack_image_scale", "tonemap_gray", "zoom_window_at",
     }
     assert hr.DEFAULT_PARALLAX_SNR == 5.0
 
