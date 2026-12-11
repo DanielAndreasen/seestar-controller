@@ -121,7 +121,11 @@ CACHE_FILE_SUFFIX = ".json"
 
 #: The bundled fallback grid shipped inside this package (a JSON file next to
 #: this module): ``{"grid": [{"age": ..., "feh": ..., "points": [[bp_rp,
-#: abs_g], ...]}, ...]}``.
+#: abs_g], ...]}, ...]}``. Each entry's points run along the evolutionary path
+#: — main sequence faint to bright (the turnoff), then a synthetic 8-point
+#: giant / asymptotic branch hook at nearly constant ``abs_g`` extending
+#: red (hr-workflow ticket 05: without it the overlay shows only the
+#: diagonal main sequence and cannot match horizontal giant-branch data).
 FALLBACK_FILE = Path(__file__).with_name("isochrone_fallback.json")
 
 #: The PARSEC wire column names parsed by :func:`parse_isochrone_payload`.

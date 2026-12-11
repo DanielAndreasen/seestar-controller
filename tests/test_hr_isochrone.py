@@ -346,7 +346,7 @@ def test_load_fallback_grid_reads_the_bundled_file():
     assert ages == {7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0}
     assert fehs == {0.0, -0.5, -1.0, -1.5}
     for _age, _feh, points in grid:
-        assert len(points) == 48
+        assert len(points) == 56  # 48 main-sequence + 8 giant/asymptotic branch
         assert all(
             isinstance(p, tuple) and len(p) == 2 and all(math.isfinite(v) for v in p)
             for p in points
@@ -423,13 +423,13 @@ def test_isochrone_falls_back_to_the_bundled_grid_on_fetch_failure(tmp_path):
     points = isochrone(
         8.0, 0.0, 10.0, cache_dir=tmp_path, fetcher=_raising_fetcher(RuntimeError("down"))
     )
-    assert len(points) == 48  # the bundled grid entry (8.0, 0.0)
+    assert len(points) == 56  # the bundled grid entry (8.0, 0.0)
     assert all(p.g == p.abs_g + 10.0 for p in points)
     # a parse failure falls back too
     points2 = isochrone(
         8.0, 0.0, 10.0, cache_dir=tmp_path / "other", fetcher=_fetcher_returning({"rows": []})
     )
-    assert len(points2) == 48
+    assert len(points2) == 56
 
 
 def test_isochrone_allow_fallback_false_reraises(tmp_path):
@@ -478,7 +478,7 @@ def test_isochrone_uses_the_module_level_fetch_when_no_fetcher_given(
     assert calls[0][0] == PARSEC_ISOCHRONE_URL
     # and the monkeypatched failure falls back to the bundled grid
     monkeypatch.setattr(iso, "fetch_isochrone_json", _raising_fetcher(RuntimeError("x")))
-    assert len(isochrone(8.0, 0.0, 10.0, cache_dir=tmp_path / "c2")) == 48
+    assert len(isochrone(8.0, 0.0, 10.0, cache_dir=tmp_path / "c2")) == 56
 
 
 def test_isochrone_default_cache_dir_comes_from_the_env(monkeypatch, tmp_path):
@@ -544,7 +544,7 @@ def boom(url, params, *, timeout):
 
 with tempfile.TemporaryDirectory() as td:
     pts = isochrone(8.0, 0.0, 10.0, cache_dir=Path(td) / "c", fetcher=boom)
-    assert len(pts) == 48, len(pts)  # bundled fallback, fully offline
+    assert len(pts) == 56, len(pts)  # bundled fallback, fully offline
     assert all(p.g == p.abs_g + 10.0 for p in pts)
     # cache hit path: no fetch at all
     pts2 = isochrone(8.0, 0.0, 10.0, cache_dir=Path(td) / "c", fetcher=boom)
@@ -557,3 +557,21 @@ print("clean")
     )
     assert result.returncode == 0, result.stderr
     assert "clean" in result.stdout
+
+
+def test_fallback_grid_entries_have_a_giant_branch_hook():
+    """hr-workflow ticket 05: every entry must include a bright, red,
+    near-horizontal giant/asymptotic branch (not just the diagonal main
+    sequence), so the overlay can match horizontal giant-branch data."""
+    for age, feh, points in load_fallback_grid():
+        ms = points[:-8]
+        branch = points[-8:]
+        turnoff_c, turnoff_m = min(ms, key=lambda p: p[1])  # brightest = min abs_g
+        # the branch extends redder than the turnoff at nearly constant abs_g
+        assert branch[0][0] > turnoff_c, (age, feh)
+        assert branch[-1][0] > turnoff_c + 0.5, (age, feh)
+        assert all(abs(p[1] - turnoff_m) < 0.6 for p in branch), (age, feh)
+        # evolutionary drawing order: MS faint->bright, then the branch
+        ms_mags = [p[1] for p in ms]
+        assert ms_mags == sorted(ms_mags, reverse=True), (age, feh)
+        assert branch[0][0] < branch[-1][0]  # branch runs blue -> red
