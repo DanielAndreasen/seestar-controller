@@ -1,6 +1,6 @@
 # 05: the bundled fallback isochrone grid has no giant / asymptotic branch
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 **Type:** task
 
