@@ -87,12 +87,17 @@ from seestar_controller.store.frames import (
     list_frames,
     read_frame_bytes,
 )
-from seestar_controller.store.isochrone import isochrone_params
+from seestar_controller.store.isochrone import (
+    isochrone_params,
+)
+from seestar_controller.store.isochrone import (
+    set_isochrone_params as _store_set_isochrone_params,
+)
 from seestar_controller.store.project import Project
 
 from .core import HrError, HrPoint, Membership, cmd_points, hr_points, membership_filter
 from .export import export_table_csv
-from .isochrone import IsochronePoint, isochrone
+from .isochrone import IsochroneError, IsochronePoint, check_isochrone_params, isochrone
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +271,8 @@ class HrDiagramController:
     Operations: :attr:`snapshot` (never raises), :meth:`set_project`,
     :meth:`attach_viewer` / :meth:`detach_viewer`, :meth:`refresh_stacks` /
     :meth:`refresh_frames`, :meth:`select_stack`, :meth:`refresh`,
-    :meth:`export_table`, and listeners with frozen snapshots.
+    :meth:`set_isochrone_params`, :meth:`export_table`, and listeners with
+    frozen snapshots.
 
     Documented choice: the snapshot keeps the stack image at FULL resolution
     (``image_size`` == the image's pixel grid == the crossmatch ``x`` / ``y``
@@ -564,6 +570,42 @@ class HrDiagramController:
         frame_id = self._frame_id
         if frame_id is not None and frame_id in {s.frame_id for s in self._stacks}:
             return self.select_stack(frame_id)
+        self._emit(self.snapshot)
+        return self.snapshot
+
+    # -- isochrone overlay -----------------------------------------------------------
+
+    def set_isochrone_params(
+        self, age: float, feh: float, dist_mod: float
+    ) -> HrDiagramSnapshot:
+        """Validate + persist the project's isochrone overlay parameters
+        (the singleton ``isochrone_params`` row upsert), rebuild the
+        overlay, notify, and return the snapshot. The current stack
+        selection is kept (the overlay applies to whatever is selected).
+        hr-workflow ticket 02 — the H-R page's isochrone panel drives this.
+
+        Raises :class:`HrError` when no project is set or a parameter is out
+        of range (validated by :func:`~.isochrone.check_isochrone_params`,
+        ``TypeError`` for a non-number). The isochrone fetch runs on the
+        CALLING thread (never marshalled to the db thread) and falls back to
+        the bundled grid on any failure — an empty overlay + ``error`` in
+        the snapshot, never raised.
+        """
+        try:
+            age_v, feh_v, dm_v = check_isochrone_params(age, feh, dist_mod)
+        except IsochroneError as exc:
+            raise HrError(str(exc)) from exc
+        project = self._require_project()
+        params = self._call_store(
+            lambda: _store_set_isochrone_params(
+                project, age=age_v, feh=feh_v, dist_mod=dm_v
+            )
+        )
+        overlay = self._build_overlay(params)
+        with self._lock:
+            self._params = params
+            self._overlay = overlay
+            self._error = None
         self._emit(self.snapshot)
         return self.snapshot
 

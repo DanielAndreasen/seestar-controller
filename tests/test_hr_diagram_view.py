@@ -574,3 +574,47 @@ print("clean")
     )
     assert result.returncode == 0, result.stderr
     assert "clean" in result.stdout
+
+
+# --- hr-workflow ticket 02: set_isochrone_params -------------------------------------------------
+
+
+def test_controller_set_isochrone_params_persists_and_builds_overlay(tmp_path):
+    from seestar_controller import store
+    from seestar_controller.store.isochrone import isochrone_params as store_params
+
+    project = store.create_project("M 42", root=tmp_path / "projects")
+    try:
+        session_id = store.start_session(project, datetime(2026, 11, 20, 22, 0, 0, tzinfo=UTC))
+        frame = store.store_frame(
+            project, session_id, store.KIND_STACK, _fits_bytes("2026-11-20T22:00:00.000")
+        )
+        store.save_crossmatch(project, frame.id, cluster_table())
+        ctl = HrDiagramController(
+            project, isochrone_fetcher=_raising_fetcher, cache_dir=tmp_path / "c"
+        )
+        ctl.select_stack(frame.id)
+        # no params yet -> no overlay
+        assert ctl.snapshot.params is None and ctl.snapshot.overlay == ()
+        # set params: persisted + overlay built (fallback grid, raising
+        # fetcher) + the current selection is kept
+        snap = ctl.set_isochrone_params(9.5, -0.5, 12.0)
+        assert snap.params is not None
+        assert (snap.params.age, snap.params.feh, snap.params.dist_mod) == (9.5, -0.5, 12.0)
+        assert snap.overlay  # the bundled fallback grid serves it
+        assert snap.frame_id == frame.id
+        stored = store_params(project)
+        assert stored is not None
+        assert (stored.age, stored.feh, stored.dist_mod) == (9.5, -0.5, 12.0)
+        # out of range -> HrError, the persisted row is unchanged
+        with pytest.raises(HrError):
+            ctl.set_isochrone_params(11.0, 0.0, 0.0)
+        assert store_params(project).age == 9.5  # ty: ignore[missing-union-attribute]
+    finally:
+        project.close()
+
+
+def test_controller_set_isochrone_params_without_project():
+    ctl = HrDiagramController()
+    with pytest.raises(HrError):
+        ctl.set_isochrone_params(9.0, 0.0, 0.0)
