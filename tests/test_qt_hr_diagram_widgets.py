@@ -702,3 +702,29 @@ def test_fit_button_fits_persists_and_updates_spins(qapp, selected_view, control
     assert wait_until(qapp, lambda: view.png_bytes(CMD) not in (b"", png_before))
     assert "fit:" in view.status_label.text()
     assert controller.frame_id == frame.id
+
+
+# --- hr-workflow ticket 04: the fitted isochrone's giant branch is visible by default ----------
+
+
+def test_overlay_window_covers_the_giant_branch(qapp, selected_view, controller):
+    view = selected_view
+    pump(qapp)
+    # set isochrone params (fallback grid: bright giant-branch end included)
+    controller.set_isochrone_params(9.5, -0.5, 8.0)  # dm 8: giant branch at g~10, brighter than the data (g>=12)
+    pump(qapp)
+    assert wait_until(qapp, lambda: controller.snapshot.overlay != ())
+    overlay = controller.snapshot.overlay
+    brightest = min(p.abs_g for p in overlay)  # HR abs_g; CMD uses g = abs_g + dm
+    win_cmd = view.plot_window(CMD)
+    assert win_cmd.y_min < min(p.g for p in overlay)
+    win_hr = view.plot_window(HR)
+    assert win_hr.y_min < brightest
+    # reset zoom keeps the overlay in range
+    view.reset_zoom(CMD)
+    assert view.plot_window(CMD).y_min < min(p.g for p in overlay)
+    # hiding the overlay (checkbox) shrinks the window back to the data
+    view.isochrone_checkbox.setChecked(False)
+    pump(qapp)
+    win_hidden = view.plot_window(CMD)
+    assert win_hidden.y_min > min(p.g for p in overlay)

@@ -424,6 +424,7 @@ class HrDiagramView(QWidget):
         }
         self._points_by_kind: dict[str, tuple[HrPoint, ...]] = {CMD: (), HR: ()}
         self._point_ids: tuple[int, ...] = ()
+        self._overlay_key: tuple[Any, ...] = ()
         self._show_errors = False
         self._highlighted: int | None = None
         self._png: dict[str, bytes] = {}
@@ -819,7 +820,10 @@ class HrDiagramView(QWidget):
         """Reset the view window of ``kind`` (default: the visible page) to
         the full data range; re-renders and returns the window."""
         target = kind if kind is not None else self.kind
-        self._windows[target] = full_window(target, self._points_by_kind[target])
+        overlay = self._visible_overlay()
+        self._windows[target] = full_window(
+            target, self._points_by_kind[target], overlay=overlay
+        )
         self._render_page(target)
         return self._windows[target]
 
@@ -959,8 +963,18 @@ class HrDiagramView(QWidget):
         self._run_async(work)
 
     def _on_iso_toggled(self, checked: bool) -> None:
-        """Isochrone checkbox: toggle the overlay locally (no store write)."""
+        """Isochrone checkbox: toggle the overlay locally (no store write);
+        the windows reset to the full range of the VISIBLE content (data +
+        overlay when shown, data only when hidden — hr-workflow ticket 04)."""
         self._show_overlay = checked
+        snapshot = self._snapshot
+        overlay = snapshot.overlay if (checked and snapshot is not None) else ()
+        if snapshot is not None and self._point_ids:
+            self._overlay_key = overlay
+            for kind in KINDS:
+                self._windows[kind] = full_window(
+                    kind, self._points_by_kind[kind], overlay=overlay
+                )
         for kind in KINDS:
             self._render_page(kind)
 
@@ -1178,10 +1192,17 @@ class HrDiagramView(QWidget):
         and update the status."""
         self._snapshot = snapshot
         ids = tuple(p.source_id for p in snapshot.cmd)
-        if ids != self._point_ids:
+        overlay = snapshot.overlay if self._show_overlay else ()
+        if ids != self._point_ids or overlay != self._overlay_key:
+            # the data or the visible overlay changed: reset the windows to
+            # the full range of BOTH (the overlay's giant/asymptotic branch
+            # included — hr-workflow ticket 04)
             self._point_ids = ids
+            self._overlay_key = overlay
             for kind in KINDS:
-                self._windows[kind] = full_window(kind, self._points_for(snapshot, kind))
+                self._windows[kind] = full_window(
+                    kind, self._points_for(snapshot, kind), overlay=overlay
+                )
         self._points_by_kind = {
             kind: self._points_for(snapshot, kind) for kind in KINDS
         }
@@ -1279,6 +1300,15 @@ class HrDiagramView(QWidget):
 
     def _points_for(self, snapshot: HrDiagramSnapshot, kind: str) -> tuple[HrPoint, ...]:
         return snapshot.cmd if kind == CMD else snapshot.hr
+
+    def _visible_overlay(self) -> tuple[Any, ...]:
+        """The overlay points currently shown (empty when the isochrone
+        checkbox is off) — included in the full-window computation so the
+        giant / asymptotic branch is not clipped (hr-workflow ticket 04)."""
+        snapshot = self._snapshot
+        if snapshot is None or not self._show_overlay:
+            return ()
+        return snapshot.overlay
 
     def _show_placeholder(self, text: str, *, goto: bool = False) -> None:
         self._png = {}

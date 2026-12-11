@@ -245,15 +245,19 @@ class DiagramWindow:
 DEFAULT_WINDOW = DiagramWindow(x_min=-1.0, x_max=5.0, y_min=8.0, y_max=22.0)
 
 
-def full_window(kind: Any, points: Any) -> DiagramWindow:
+def full_window(kind: Any, points: Any, overlay: Any = ()) -> DiagramWindow:
     """The full data window of ``points`` on the ``kind`` page (the reset
     view): the color range and the magnitude range of the points, each padded
     by 5% on both sides (degenerate ranges expanded by ±0.05 mag / ±0.1 color).
 
-    Empty ``points`` yield :data:`DEFAULT_WINDOW`.
+    ``overlay`` (isochrone points, hr-workflow ticket 04) is included in the
+    range too, so the overlay's bright giant / asymptotic branch is not clipped
+    out of the default view when the observed stars are all fainter.
+
+    Empty ``points`` (and empty ``overlay``) yield :data:`DEFAULT_WINDOW`.
     """
     kind = _check_kind(kind)
-    points = tuple(points)
+    points = tuple(points) + tuple(overlay)
     if not points:
         return DEFAULT_WINDOW
     coords = [point_xy(kind, p) for p in points]
