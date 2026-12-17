@@ -86,7 +86,7 @@ Astrometry, H-R diagram). Existing pure-layer view ids stay stable where a
 page is re-homed (observe -> "Plan", astrometry -> Image "Solve &
 cross-match", enhance -> Image "Enhance"); new ids only for the genuinely
 new pages (status, stacking, movers — status got its real page in
-ui-layout ticket 02; stacking/movers are still placeholders).
+ui-layout ticket 02, stacking in ticket 04; movers is still a placeholder).
 :data:`QT_VIEWS` is :data:`NAVIGATION` flattened
 (group headers excluded — one sidebar row + one stack page per view), with
 the Qt-only :data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer
@@ -137,6 +137,7 @@ from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
 from .projects_view import ProjectsView
+from .stacking_view import StackingView
 from .status_view import StatusView
 from .visibility_view import VisibilityView
 
@@ -161,9 +162,9 @@ class NavGroup:
 #: view ids stay STABLE where a page is re-homed/relabelled — ``observe``
 #: becomes "Plan", ``astrometry`` moves under Image as "Solve & cross-match",
 #: ``enhance`` moves under Image as "Enhance"; new ids only for the
-#: genuinely new pages (``status`` got its real page in ui-layout ticket
-#: 02; ``stacking`` and ``movers`` are still placeholder pages — their
-#: content lands in later tickets).
+#: genuinely new pages (``status`` and ``stacking`` got their real pages in
+#: ui-layout tickets 02 and 04; ``movers`` is still a placeholder page — its
+#: content lands in ticket 07).
 NAVIGATION: tuple[View | NavGroup, ...] = (
     view_by_id("status"),  # Status (new page)
     view_by_id("projects"),  # Projects
@@ -171,7 +172,7 @@ NAVIGATION: tuple[View | NavGroup, ...] = (
     NavGroup(
         "Image",
         (
-            view_by_id("stacking"),  # Stacking (new page)
+            view_by_id("stacking"),  # Stacking (real page since ui-layout ticket 04)
             View("astrometry", "Solve & cross-match"),  # re-homed, id stable
             View("enhance", "Enhance"),  # re-homed under Image, id stable
         ),
@@ -216,7 +217,9 @@ QT_VIEW_IDS: tuple[str, ...] = tuple(view.id for view in QT_VIEWS)
 #: but not for :meth:`~seestar_controller.ui.state.AppState.select_view`,
 #: which keeps tracking the pure views only).
 #: pyside6-migration ticket 05: the standalone astrometry page — re-homed
-#: under Image as "Solve & cross-match" by ui-layout ticket 01.
+#: under Image as "Solve & cross-match" by ui-layout ticket 01. (The other
+#: new ui-layout ids — ``status``, ``stacking``, ``movers`` — ARE pure-layer
+#: view ids, so they never appear here.)
 EXTRA_VIEWS: tuple[View, ...] = tuple(v for v in QT_VIEWS if v.id not in VIEW_IDS)
 
 
@@ -235,9 +238,9 @@ def qt_view_by_id(view_id: Any) -> View:
 class PlaceholderView(QWidget):
     """A placeholder page for a view whose content has not landed yet: a
     centered note naming the view. ui-layout ticket 01: the genuinely new
-    navigation ids (``stacking``, ``movers``) are placeholders here until
-    their content tickets (04, 07) move the real pages in (``status`` got
-    its real page in ticket 02)."""
+    navigation ids started as placeholders here — ``status`` got its real
+    page in ticket 02, ``stacking`` in ticket 04; ``movers`` is still a
+    placeholder until its content ticket (07) moves the real page in."""
 
     def __init__(self, view_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -442,6 +445,17 @@ class QtProjectsPage(ProjectsView):
         super().__init__(**kwargs)
 
 
+class QtStackingPage(StackingView):
+    """The Image ▸ Stacking page (ui-layout ticket 04): the ported
+    per-session **Stack subs** / **Stitch mosaic** actions moved out of the
+    Projects page (the pure-layer view id ``"stacking"`` is
+    :attr:`StackingView.view_id`), so the window can treat every page
+    uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -475,12 +489,14 @@ def build_view(
 
     Raises :class:`~seestar_controller.ui.state.UnknownViewError` for an id
     neither in the pure-layer view list nor in :data:`EXTRA_VIEWS` (see
-    :func:`qt_view_by_id`). The genuinely new ui-layout ids ``stacking`` and
-    ``movers`` build :class:`PlaceholderView` pages — their content lands in
-    later tickets (04, 07); ``status`` builds the real Status page
-    (ui-layout ticket 02: the connection panel + live preview + scope
-    toggles/telemetry + weather + read-only queue preview, moved off the
-    toolbar/Observe page).
+    :func:`qt_view_by_id`). The genuinely new ui-layout id ``movers`` still
+    builds a :class:`PlaceholderView` page — its content lands in ticket 07;
+    ``status`` builds the real Status page (ui-layout ticket 02: the
+    connection panel + live preview + scope toggles/telemetry + weather +
+    read-only queue preview, moved off the toolbar/Observe page) and
+    ``stacking`` builds the real Image ▸ Stacking page (ui-layout ticket
+    04: the per-session Stack subs / Stitch mosaic actions moved out of the
+    Projects page).
     ``connection_controller`` / ``queue_controller`` /
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
@@ -545,7 +561,14 @@ def build_view(
     a default ``AppState`` is created when omitted, so the page also
     constructs standalone; ``show_view`` is the app window's view switch,
     called with ``"enhance"`` after a stored-data frame row opened a frame in
-    the shared viewer controller).
+    the shared viewer controller). ui-layout ticket 04 forwards the same
+    ``project_controller`` / ``observe_controller`` / ``viewer_controller`` /
+    ``show_view`` / ``invoke_on_main`` to the Image ▸ Stacking page (a fresh
+    project controller over a default ``AppState`` is created when
+    ``project_controller`` is omitted, so the page also constructs
+    standalone; ``show_view`` is called with ``"enhance"`` after a stitch
+    opened the mosaic in the shared viewer controller; the Stack subs /
+    Stitch mosaic actions moved here out of the Projects page).
 
     Standalone fallback: when ``observe_controller`` is omitted, one is
     built over ``app_state`` — or, when that is omitted too, a default
@@ -701,4 +724,21 @@ def build_view(
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtProjectsPage(**kwargs)
+    if view_id == "stacking":
+        # ui-layout ticket 04: the Image ▸ Stacking page — the per-session
+        # Stack subs / Stitch mosaic actions moved out of the Projects page,
+        # driven by the shared project controller (a fresh one over a
+        # default AppState when omitted, so the page constructs standalone)
+        kwargs = {}
+        if project_controller is not None:
+            kwargs["project_controller"] = project_controller
+        if observe_controller is not None:
+            kwargs["observe_controller"] = observe_controller
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if show_view is not None:
+            kwargs["show_view"] = show_view
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtStackingPage(**kwargs)
     return PlaceholderView(view_id)

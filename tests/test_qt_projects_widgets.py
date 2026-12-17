@@ -14,9 +14,8 @@ the pure
 current-project banner, the project-root line incl. the error state, the
 "current" badge, ``last_project`` persisted, inline errors on duplicate
 names); the stored-data browser lists the current project's sessions +
-frames with the Stitch mosaic / Stack subs / Session report buttons (Stack
-subs median-combines the subs into a new ``kind='stack'`` frame written back
-into the project; Session report writes ``reports/<session>.html``) and the
+frames with the Session report button (Stack subs / Stitch mosaic moved to
+the Image ▸ Stacking page in ui-layout ticket 04 — asserted below) and the
 frame rows open the clicked frame in the shared viewer controller + switch
 to the Enhance view; a frame-stored event from a worker thread re-renders
 the browser live (observing ticket 07); a destroyed widget unregisters its
@@ -46,7 +45,6 @@ from test_stack_subs import T0, date_obs_str, fits_bytes, flat_data
 
 from seestar_controller.observing.capture import FrameStoredEvent
 from seestar_controller.store import (
-    KIND_STACK,
     KIND_SUB,
     close_session,
     create_project,
@@ -282,6 +280,15 @@ def test_browser_lists_sessions_and_frames_and_frame_row_opens_in_viewer(
     assert "sub #" in view.frame_row_label(0, 0)
     assert "Stored data" in view.data_label.text() and "M 42 subs only" in view.data_label.text()
 
+    # ui-layout ticket 04: the session row carries ONLY the Session report
+    # button — the Stack subs / Stitch mosaic buttons moved to the Image ▸
+    # Stacking page (covered in tests/test_qt_stacking_widgets.py)
+    from PySide6.QtWidgets import QPushButton
+
+    row_widget = view.sessions_list.itemWidget(view.sessions_list.item(0))
+    row_buttons = [b.text() for b in row_widget.findChildren(QPushButton)]
+    assert row_buttons == ["Session report"]
+
     # clicking a frame row opens the frame in the shared viewer (via the
     # zero-timer invoke_on_main) and switches to the Enhance view
     first_frame_id = list_frames(project, session_id=sid)[0].id
@@ -291,31 +298,6 @@ def test_browser_lists_sessions_and_frames_and_frame_row_opens_in_viewer(
     assert viewer.current_stack.frame_id == first_frame_id
     assert shown_views == ["enhance"]
     assert "opened frame" in view.data_status_label.text()
-
-
-def test_stack_subs_button_writes_a_stack_frame_back(qapp, view, project_controller):
-    project, sid = _stored_project(project_controller, name="stack me")
-    project_controller.open_project(project.path)
-    assert view.session_count() == 1
-
-    view.click_stack_subs(0)
-    _pump(qapp, lambda: "stacked" in view.data_status_label.text())
-    assert "stacked 3 subs" in view.data_status_label.text()
-    stacks = [f for f in list_frames(project, session_id=sid) if f.kind == KIND_STACK]
-    assert len(stacks) == 1
-    # the browser re-renders on the next project/frame event and then shows
-    # the new stack row under the session
-    view._rebuild_data()
-    assert view.frame_row_count(0) == N_SUBS + 1
-    assert any("stack #" in view.frame_row_label(0, i) for i in range(view.frame_row_count(0)))
-
-
-def test_stack_subs_with_no_subs_shows_inline_error(qapp, view, project_controller):
-    project, _sid = _stored_project(project_controller, name="empty night", n_subs=0)
-    project_controller.open_project(project.path)
-    view.click_stack_subs(0)
-    _pump(qapp, lambda: view.data_status_label.text() != "")
-    assert "failed" in view.data_status_label.text()
 
 
 def test_report_button_writes_the_html_report(qapp, view, project_controller):
