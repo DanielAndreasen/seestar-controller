@@ -290,7 +290,8 @@ def test_browser_lists_sessions_and_frames_and_frame_row_opens_in_viewer(
     assert row_buttons == ["Session report"]
 
     # clicking a frame row opens the frame in the shared viewer (via the
-    # zero-timer invoke_on_main) and switches to the Enhance view
+    # zero-timer invoke_on_main) and switches to the Image ▸ Enhance view
+    # (ui-layout ticket 06: the frame-row pointer targets "enhance")
     first_frame_id = list_frames(project, session_id=sid)[0].id
     view.click_frame(0, 0)
     _pump(qapp, lambda: viewer.current_stack is not None)

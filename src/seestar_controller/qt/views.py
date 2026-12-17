@@ -538,7 +538,8 @@ def build_view(
     forwarded to the H-R diagram page (pyside6-migration ticket 09 — a fresh
     controller is created when omitted, so the page also constructs
     standalone; ``show_view`` is forwarded to it too, hr-workflow ticket 01 —
-    the page's "Go to Projects" empty-state button); ``drift_controller`` /
+    the page's "Go to Stacking" empty-state button, retargeted from Projects
+    in ui-layout ticket 06); ``drift_controller`` /
     ``app_state`` / ``on_open_settings``
     are forwarded to the Observe (Plan) page's ticket-10 sections (the night-timeline
     view reads the observing site from ``app_state``'s live settings and
@@ -719,8 +720,9 @@ def build_view(
         if hr_diagram_controller is not None:
             kwargs["hr_diagram_controller"] = hr_diagram_controller
         if show_view is not None:
-            # hr-workflow ticket 01: the page's "Go to Projects" empty-state
-            # button switches the window's view
+            # the page's "Go to Stacking" empty-state button switches the
+            # window's view (hr-workflow ticket 01; ui-layout ticket 06
+            # retargeted it from "Go to Projects")
             kwargs["show_view"] = show_view
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main

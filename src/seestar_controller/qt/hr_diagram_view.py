@@ -60,8 +60,9 @@ status); selecting a frame without a persisted cross-match shows an inline
 prepare panel (match radius / Gaia G limit / "Cross-match with Gaia") that
 runs a STANDALONE :class:`~seestar_controller.gaia.overlay.CrossmatchController`
 (not the viewer-following shared one) on a worker thread and then refreshes
-+ plots; the empty states are actionable ("Go to Projects" switches to the
-Projects view via ``show_view``).
++ plots; the empty states are actionable ("Go to Stacking" switches to the
+Image ▸ Stacking view via ``show_view`` — ui-layout ticket 06 retargeted
+them from Projects).
 
 hr-workflow ticket 02 — an isochrone row (log-age / [Fe/H] / distance-modulus
 spins + a visibility checkbox) persists the project's isochrone params via
@@ -571,23 +572,23 @@ class HrDiagramView(QWidget):
         layout.addWidget(self._iso_panel)
 
         # body: the plot pages + the stack image, or the placeholder page
-        # (hr-workflow ticket 01: actionable empty states with a
-        # "Go to Projects" shortcut)
+        # (hr-workflow ticket 01: actionable empty states; ui-layout ticket
+        # 06: the shortcut retargets to the Image ▸ Stacking page)
         self._placeholder_label = QLabel("No project open")
         self._placeholder_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder_label.setStyleSheet("color: #9a9996;")
         self._placeholder_label.setWordWrap(True)
-        self._goto_projects_button = QPushButton("Go to Projects")
-        self._goto_projects_button.setToolTip(
-            "Switch to the Projects view (open a project / Stack subs)"
+        self._goto_stacking_button = QPushButton("Go to Stacking")
+        self._goto_stacking_button.setToolTip(
+            "Switch to the Image ▸ Stacking view (stack a session's subs)"
         )
-        self._goto_projects_button.clicked.connect(self._on_goto_projects)
+        self._goto_stacking_button.clicked.connect(self._on_goto_stacking)
         placeholder_page = QWidget()
         placeholder_layout = QVBoxLayout(placeholder_page)
         placeholder_layout.setContentsMargins(0, 0, 0, 0)
         placeholder_layout.addWidget(self._placeholder_label, stretch=1)
         placeholder_layout.addWidget(
-            self._goto_projects_button, alignment=Qt.AlignmentFlag.AlignHCenter
+            self._goto_stacking_button, alignment=Qt.AlignmentFlag.AlignHCenter
         )
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -732,8 +733,8 @@ class HrDiagramView(QWidget):
         return self._g_limit_spin
 
     @property
-    def goto_projects_button(self) -> QPushButton:
-        return self._goto_projects_button
+    def goto_stacking_button(self) -> QPushButton:
+        return self._goto_stacking_button
 
     @property
     def isochrone_panel(self) -> QWidget:
@@ -908,11 +909,12 @@ class HrDiagramView(QWidget):
         frame_id = self._stack_frame_ids[index]
         self._run_async(lambda: self._controller.select_stack(frame_id))
 
-    def _on_goto_projects(self) -> None:
-        """"Go to Projects" button: switch the app window to the Projects
-        view (via the injected ``show_view``)."""
+    def _on_goto_stacking(self) -> None:
+        """"Go to Stacking" button: switch the app window to the Image ▸
+        Stacking view (via the injected ``show_view``) — ui-layout ticket
+        06 retargeted the empty states from Projects."""
         if self._show_view is not None:
-            self._show_view("projects")
+            self._show_view("stacking")
 
     def _on_crossmatch_clicked(self) -> None:
         """Cross-match button (prepare panel): run the Gaia cross-match on the
@@ -1257,13 +1259,14 @@ class HrDiagramView(QWidget):
         crossmatched_ids = {s.frame_id for s in snapshot.stacks}
         if snapshot.project_name is None:
             self._show_placeholder(
-                "No project open — open or create one in the Projects view.",
+                "No project open — open or create one in the Projects view, "
+                "then stack its subs in Image ▸ Stacking.",
                 goto=True,
             )
         elif not snapshot.frames:
             self._show_placeholder(
                 "No frames in this project yet — capture a session in the "
-                "Observe view, or stack a session's subs in the Projects view "
+                "Plan view, or stack a session's subs in Image ▸ Stacking "
                 "(Stack subs).",
                 goto=True,
             )
@@ -1320,7 +1323,7 @@ class HrDiagramView(QWidget):
         self._prepare_panel.setVisible(False)
         self._stack.setCurrentIndex(0)
         self._placeholder_label.setText(text)
-        self._goto_projects_button.setVisible(goto)
+        self._goto_stacking_button.setVisible(goto)
         self._set_status(text, error=False)
 
     # -- rendering ---------------------------------------------------------------------------
