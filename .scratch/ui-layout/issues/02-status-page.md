@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Status shows connect/disconnect + live preview + scope stats + weather + toggles + queue preview
 - [ ] Toolbar no longer holds the connection panel
