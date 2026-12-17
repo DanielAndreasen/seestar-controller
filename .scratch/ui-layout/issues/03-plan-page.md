@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Sidebar entry "Plan" opens the former Observe page with all its sections working
 - [ ] Finding chart renders for a resolved queue target in Plan
