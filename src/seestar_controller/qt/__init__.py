@@ -26,19 +26,22 @@ toolkit-free controllers of :mod:`seestar_controller.ui` remain there.
   :mod:`seestar_controller.observing` controllers), :mod:`.viewer` and
   :mod:`.enhance_view` (pyside6-migration ticket 03: the ported Enhance-view
   image viewer with zoom/pan + the enhance editor — sliders, undo/redo,
-  presets, export buttons, and the astrometry solve panel — driven by the
-  pure :mod:`seestar_controller.enhance` controllers plus the pure
-  :mod:`seestar_controller.astrometry` / :mod:`seestar_controller.gaia`
-  controllers), and :mod:`.photometry_view` + :mod:`.star_picker` +
+  presets, export buttons — driven by the
+  pure :mod:`seestar_controller.enhance` controllers; ui-layout ticket 05
+  moved the astrometry solve panel and the cross-match overlay off this page
+  to the Solve & cross-match page), and :mod:`.photometry_view` + :mod:`.star_picker` +
   :mod:`.suggestions_panel` + :mod:`.results_view` (pyside6-migration ticket
   04: the ported Photometry page — the star picker with the catalog-comps
   panel and the results panel with the per-frame table + the matplotlib
   mag-vs-jd scatter — driven by the pure :mod:`seestar_controller.photometry`
   controllers), and :mod:`.astrometry_view` (pyside6-migration ticket 05:
-  the standalone Astrometry page — the ticket-03 solve panel plus the
-  annotated-image canvas with the WCS overlay — driven by the pure
-  :mod:`seestar_controller.astrometry` solve controller following the shared
-  viewer controller), and :mod:`.lightcurve_view` + :mod:`.period_view`
+  the Image ▸ "Solve & cross-match" page — the frame list, the ticket-03
+  solve panel, the annotated-image canvas with the WCS overlay, and (since
+  ui-layout ticket 05) the Gaia cross-match overlay moved from the Enhance
+  page — driven by the pure
+  :mod:`seestar_controller.astrometry` solve controller and the pure
+  :mod:`seestar_controller.gaia` cross-match controller, both following the
+  shared viewer controller), and :mod:`.lightcurve_view` + :mod:`.period_view`
   (pyside6-migration ticket 06: the Lightcurve page — the matplotlib
   mag-vs-JD plot + per-frame table with outlier flagging and the
   periodogram/folded-lightcurve panel — driven by the pure
@@ -50,7 +53,8 @@ toolkit-free controllers of :mod:`seestar_controller.ui` remain there.
   :mod:`seestar_controller.frame_quality` controller), and
   :mod:`.gaia_overlay_view` + :mod:`.mover_overlay_view` +
   :mod:`.variable_scan_view` (pyside6-migration ticket 08: the overlay views
-  — the cross-match overlay panel of the Enhance page and the Variables /
+  — the cross-match overlay panel (of the Image ▸ "Solve & cross-match"
+  page since ui-layout ticket 05) and the Variables /
   Movers tabs of the Photometry page — image + overlay rendering on
   :class:`~seestar_controller.qt.viewer.ImageCanvas`, driven by the pure
   :mod:`seestar_controller.gaia` / :mod:`seestar_controller.moving_objects`

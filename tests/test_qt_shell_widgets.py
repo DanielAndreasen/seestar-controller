@@ -543,18 +543,25 @@ def test_hr_diagram_page_is_wired_to_the_shared_hr_diagram_controller(qt_app, wi
 
 
 def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
-    """pyside6-migration ticket 05: the Astrometry page is a Qt-shell
-    navigation entry (beyond the pure-layer views) wired to the app's shared
-    solve controller; selecting it switches the stack page while the pure
-    state keeps tracking the last pure view (the id is not a pure view id)."""
+    """pyside6-migration ticket 05 + ui-layout ticket 05: the Image ▸ "Solve
+    & cross-match" page is a Qt-shell navigation entry (beyond the pure-layer
+    views) wired to the app's shared solve AND cross-match controllers, with
+    the frame list on the shared viewer controller; selecting it switches the
+    stack page while the pure state keeps tracking the last pure view (the id
+    is not a pure view id)."""
     from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
 
     page = window.view_page("astrometry")
     assert isinstance(page, AstrometryPage)
     assert page.solve_controller is qt_app.solve_controller
+    assert page.crossmatch_controller is qt_app.crossmatch_controller
     assert page.viewer_controller is qt_app.viewer_controller
     assert page.solve_panel.controller is qt_app.solve_controller
     assert page.annotated_view.controller is qt_app.solve_controller
+    assert isinstance(page.crossmatch_overlay, CrossmatchOverlayView)
+    assert page.crossmatch_overlay.controller is qt_app.crossmatch_controller
+    assert page.entries.controller is qt_app.viewer_controller
     window.show_view("astrometry")
     assert window.view_stack.currentWidget().property("view_id") == "astrometry"
     # the pure state is unchanged (astrometry is not a pure-layer view id)
@@ -562,20 +569,27 @@ def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
 
 
 def test_overlay_views_are_wired_in_the_window(qt_app, window):
-    """pyside6-migration ticket 08: the Enhance page carries the cross-match
-    overlay panel and the Photometry page's Variables / Movers tabs are the
-    ported overlay views — all wired to the app's shared pure controllers
-    (which follow the shared viewer controller)."""
+    """pyside6-migration ticket 08 + ui-layout ticket 05: the Image ▸ "Solve
+    & cross-match" page carries the cross-match overlay panel (moved here
+    from the Enhance page) and the Photometry page's Variables / Movers tabs
+    are the ported overlay views — all wired to the app's shared pure
+    controllers (which follow the shared viewer controller)."""
+    from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
     from seestar_controller.qt.mover_overlay_view import MoverOverlayView
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.variable_scan_view import VariableScanView
 
+    # ui-layout ticket 05: the Enhance page is the viewer + editor only
     enhance_page = window.view_page("enhance")
     assert isinstance(enhance_page, EnhancePage)
-    assert isinstance(enhance_page.crossmatch_overlay, CrossmatchOverlayView)
-    assert enhance_page.crossmatch_overlay.controller is qt_app.crossmatch_controller
+    assert not hasattr(enhance_page, "crossmatch_overlay")
+    # the cross-match overlay lives on the Solve & cross-match page
+    solve_page = window.view_page("astrometry")
+    assert isinstance(solve_page, AstrometryPage)
+    assert isinstance(solve_page.crossmatch_overlay, CrossmatchOverlayView)
+    assert solve_page.crossmatch_overlay.controller is qt_app.crossmatch_controller
 
     page = window.view_page("photometry")
     assert isinstance(page, PhotometryPage)

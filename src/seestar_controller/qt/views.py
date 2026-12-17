@@ -18,10 +18,11 @@ both passed in via :func:`build_view`; fresh controllers are created when
 omitted, so the view also constructs standalone). The **Enhance** page is
 ported too (pyside6-migration ticket 03 —
 :class:`~seestar_controller.qt.enhance_view.EnhancePage`: the frame list +
-per-op sliders | before/after preview + persistence buttons, with the
-astrometry solve panel below, driven by the shared pure viewer / editor /
-cross-match / solve controllers passed in via :func:`build_view`). The
-**Photometry** page is ported too (pyside6-migration ticket 04 —
+per-op sliders | before/after preview + persistence buttons, driven by the
+shared pure viewer / editor controllers passed in via :func:`build_view`;
+ui-layout ticket 05 slimmed it to the viewer + editor only — the solve
+panel and the cross-match overlay moved to the Solve & cross-match page).
+The **Photometry** page is ported too (pyside6-migration ticket 04 —
 :class:`~seestar_controller.qt.photometry_view.PhotometryPage`: the "Pick
 stars" tab with the star picker + catalog-comps panel and the "Run
 photometry" tab with the results panel, driven by the shared pure
@@ -30,16 +31,17 @@ pyside6-migration ticket 08 ports its "Variables" tab (the
 :class:`~seestar_controller.qt.variable_scan_view.VariableScanView`) and
 "Movers" tab (the
 :class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`),
-driven by the shared pure scan / mover controllers). The **Enhance** page
-also carries the cross-match overlay panel now (pyside6-migration ticket 08
-— :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`,
-the panel deferred from ticket 03, driven by the shared cross-match
-controller).
-The **Astrometry** page is ported too (pyside6-migration ticket 05 —
-:class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the solve
-controls (the ticket-03 solve panel) + the annotated-image canvas with the
-WCS overlay, driven by the shared pure solve / viewer controllers passed in
-via :func:`build_view`). The **Lightcurve** page is ported too
+driven by the shared pure scan / mover controllers).
+The **Solve & cross-match** page (the re-homed Astrometry page, ui-layout
+ticket 05) is ported too (pyside6-migration ticket 05 —
+:class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the frame
+list + the solve controls (the ticket-03 solve panel) + the annotated-image
+canvas with the WCS overlay + the cross-match overlay panel
+(pyside6-migration ticket 08 —
+:class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`,
+moved here from the Enhance page by ui-layout ticket 05), driven by the
+shared pure solve / crossmatch / viewer controllers passed in via
+:func:`build_view`). The **Lightcurve** page is ported too
 (pyside6-migration ticket 06 —
 :class:`~seestar_controller.qt.lightcurve_view.LightcurvePage`: the
 mag-vs-JD plot + per-frame table with outlier flagging plus the
@@ -390,9 +392,11 @@ class QtObservePage(ObserveView):
 
 
 class QtEnhancePage(EnhancePage):
-    """The Enhance page: the ported enhance editor + solve panel (the
-    pure-layer view id ``"enhance"`` is :attr:`EnhancePage.view_id`), so the
-    window can treat every page uniformly."""
+    """The Image ▸ Enhance page: the ported enhance editor (viewer +
+    editor only since ui-layout ticket 05 — the solve panel and the
+    cross-match overlay live on the Image ▸ "Solve & cross-match" page;
+    the pure-layer view id ``"enhance"`` is :attr:`EnhancePage.view_id`), so
+    the window can treat every page uniformly."""
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -408,9 +412,11 @@ class QtPhotometryPage(PhotometryPage):
 
 
 class QtAstrometryPage(AstrometryPage):
-    """The Astrometry page: the ported solve controls + annotated-image
-    canvas (the Qt-shell view id ``"astrometry"`` is
-    :attr:`AstrometryPage.view_id`), so the window can treat every page
+    """The Image ▸ "Solve & cross-match" page (ui-layout ticket 05): the
+    ported solve controls + annotated-image canvas PLUS the Gaia
+    cross-match overlay (moved here from the Enhance page) + the frame list
+    (stacks and subs) — the Qt-shell view id ``"astrometry"`` is
+    :attr:`AstrometryPage.view_id`, so the window can treat every page
     uniformly."""
 
     def __init__(self, **kwargs: Any) -> None:
@@ -501,12 +507,12 @@ def build_view(
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``
-    defaults to). ``viewer_controller`` / ``editor_controller`` /
-    ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
-    forwarded to the Enhance page (pyside6-migration ticket 03, whose
-    ticket-08 cross-match overlay panel renders the cross-match controller's
-    snapshots — fresh controllers are created when omitted, so the page also
-    constructs standalone); ``picker_controller`` / ``viewer_controller`` /
+    defaults to). ``viewer_controller`` / ``editor_controller`` are
+    forwarded to the Enhance page (pyside6-migration ticket 03 — fresh
+    controllers are created when omitted, so the page also constructs
+    standalone; ui-layout ticket 05: the Enhance page is the viewer + editor
+    only — its former solve panel and cross-match overlay moved to the
+    "astrometry" page below); ``picker_controller`` / ``viewer_controller`` /
     ``suggest_controller`` / ``run_controller`` are forwarded to the
     Photometry page (pyside6-migration ticket 04 — fresh controllers are
     created when omitted, following the page's own viewer controller, so the
@@ -514,10 +520,14 @@ def build_view(
     ``scan_controller`` are forwarded to the Photometry page's Movers /
     Variables tabs (pyside6-migration ticket 08 — fresh controllers following
     the page's own viewer controller are created when omitted); ``viewer_controller`` /
-    ``solve_controller`` / ``show_toast`` are forwarded to the Astrometry
-    page (pyside6-migration ticket 05 — a fresh solve controller following a
-    fresh viewer controller is created when omitted, so the page also
-    constructs standalone); ``lightcurve_controller`` /
+    ``solve_controller`` / ``crossmatch_controller`` / ``show_toast`` are
+    forwarded to the Image ▸ "Solve & cross-match" page (the re-homed
+    Astrometry page — pyside6-migration ticket 05 plus ui-layout ticket 05:
+    the page combines the solve panel + the annotated WCS canvas with the
+    Gaia cross-match overlay over the shared frame list, so stacks AND subs
+    can be solved and cross-matched from this one page — fresh controllers
+    following a fresh viewer controller are created when omitted, so the
+    page also constructs standalone); ``lightcurve_controller`` /
     ``period_controller`` are forwarded to the Lightcurve page
     (pyside6-migration ticket 06 — a fresh period controller bound to a fresh
     lightcurve controller is created when omitted, so the page also
@@ -647,17 +657,14 @@ def build_view(
             **kwargs,
         )
     if view_id == "enhance":
+        # ui-layout ticket 05: the Enhance page is the viewer + editor only —
+        # the solve panel and the cross-match overlay moved to the Image ▸
+        # "Solve & cross-match" page (the "astrometry" branch below)
         kwargs = {}
         if viewer_controller is not None:
             kwargs["viewer_controller"] = viewer_controller
         if editor_controller is not None:
             kwargs["editor_controller"] = editor_controller
-        if crossmatch_controller is not None:
-            kwargs["crossmatch_controller"] = crossmatch_controller
-        if solve_controller is not None:
-            kwargs["solve_controller"] = solve_controller
-        if show_toast is not None:
-            kwargs["show_toast"] = show_toast
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtEnhancePage(**kwargs)
@@ -679,11 +686,18 @@ def build_view(
             kwargs["invoke_on_main"] = invoke_on_main
         return QtPhotometryPage(**kwargs)
     if view_id == "astrometry":
+        # ui-layout ticket 05: the Image ▸ "Solve & cross-match" page — the
+        # solve panel + the annotated WCS canvas + the Gaia cross-match
+        # overlay (moved here from the Enhance page) over the shared frame
+        # list, so stacks AND subs can be solved and cross-matched from
+        # this one page
         kwargs = {}
         if viewer_controller is not None:
             kwargs["viewer_controller"] = viewer_controller
         if solve_controller is not None:
             kwargs["solve_controller"] = solve_controller
+        if crossmatch_controller is not None:
+            kwargs["crossmatch_controller"] = crossmatch_controller
         if show_toast is not None:
             kwargs["show_toast"] = show_toast
         if invoke_on_main is not None:

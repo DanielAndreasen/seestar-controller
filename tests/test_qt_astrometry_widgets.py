@@ -13,10 +13,13 @@ controller is used).
 
 What is asserted when they run: the wiring —
 ``build_view("astrometry", solve_controller=..., viewer_controller=...,
-show_toast=..., invoke_on_main=...)`` hands the shared pure solve controller
-to the Astrometry page (standalone construction creates its own following
-its own viewer controller), the page is a Qt-shell navigation entry
-(:data:`seestar_controller.qt.views.QT_VIEWS` — the grouped
+crossmatch_controller=..., show_toast=..., invoke_on_main=...)`` hands the
+shared pure solve AND cross-match controllers to the Image ▸ "Solve &
+cross-match" page (ui-layout ticket 05: the combined page — frame list +
+solve panel + annotated WCS canvas + the Gaia cross-match overlay moved here
+from the Enhance page; standalone construction creates its own controllers
+following its own viewer controller), the page is a Qt-shell navigation
+entry (:data:`seestar_controller.qt.views.QT_VIEWS` — the grouped
 :data:`~seestar_controller.qt.views.NAVIGATION` registry flattened, with
 the Qt-only astrometry entry re-homed under Image as "Solve & cross-match"),
 and an unknown id still raises
@@ -28,8 +31,12 @@ page's solve controls run the solve on a daemon worker thread with the
 completion (toast + WCS-overlay re-render) marshalled onto the Qt main
 thread through ``QTimer.singleShot(0, QApplication.instance(), cb)``, and
 after a solve the canvas shows the WCS overlay of the re-written frame with
-the WCS readout in the info line. The worker-thread regression tests assert
-the render/solve ops run on the worker thread and land on the main thread.
+the WCS readout in the info line. The frame-list test asserts the page lists
+the project's frames, that "Show all frames" reveals the sub-frames, and that
+selecting a SUB row drives BOTH the solve and the cross-match controllers (a
+sub is a valid solve + cross-match target — solved from this one page). The
+worker-thread regression tests assert the render/solve ops run on the worker
+thread and land on the main thread.
 """
 
 import io
@@ -59,8 +66,10 @@ from test_qt_enhance_widgets import (
 from seestar_controller.astrometry import SolveController, SolveResult
 from seestar_controller.astrometry import session as astrometry_session
 from seestar_controller.enhance import ViewerController
+from seestar_controller.gaia import CrossmatchController
 from seestar_controller.store import (
     KIND_STACK,
+    KIND_SUB,
     create_project,
     load_frame_wcs,
     start_session,
@@ -131,15 +140,18 @@ def solve_controller(viewer_controller):
 
 def test_build_view_astrometry_wires_controllers(qapp):
     from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
     from seestar_controller.qt.views import build_view
 
     vc = ViewerController()
     sc = SolveController(viewer_controller=vc)
+    cm = CrossmatchController(viewer_controller=vc)
     toasts: list[str] = []
     page = build_view(
         "astrometry",
         viewer_controller=vc,
         solve_controller=sc,
+        crossmatch_controller=cm,
         show_toast=toasts.append,
     )
     try:
@@ -147,19 +159,32 @@ def test_build_view_astrometry_wires_controllers(qapp):
         assert page.view_id == "astrometry"
         assert page.solve_controller is sc
         assert page.viewer_controller is vc
+        assert page.crossmatch_controller is cm
         assert page.solve_panel.controller is sc
         assert page.annotated_view.controller is sc
-        # the page carries the solve controls + the annotated canvas
+        # ui-layout ticket 05: the combined page carries the solve controls
+        # + the annotated WCS canvas + the Gaia cross-match overlay (moved
+        # here from the Enhance page) + the frame list
         assert page.solve_panel.solve_button.text() == "Solve"
         assert page.annotated_view.canvas is not None
+        assert isinstance(page.crossmatch_overlay, CrossmatchOverlayView)
+        assert page.crossmatch_overlay.controller is cm
+        assert page.crossmatch_overlay.run_button.text() == "Cross-match"
+        assert page.entries.controller is vc
+        assert page.frame_list is page.entries
     finally:
         page.deleteLater()
-    # standalone: a fresh solve controller following a fresh viewer controller
+    # standalone: fresh solve + cross-match controllers following a fresh
+    # viewer controller
     standalone = build_view("astrometry")
     try:
         assert isinstance(standalone, AstrometryPage)
         assert (
             standalone.solve_controller.viewer_controller
+            is standalone.viewer_controller
+        )
+        assert (
+            standalone.crossmatch_controller.viewer_controller
             is standalone.viewer_controller
         )
     finally:
@@ -210,6 +235,110 @@ def test_astrometry_page_placeholder_without_stack(qapp):
         assert "no project" in av.placeholder.text()
         assert not page.solve_panel.solve_button.isEnabled()
         assert not page.solve_panel.export_button.isEnabled()
+        # ui-layout ticket 05: the page also carries the frame list + the
+        # cross-match overlay
+        assert page.entries.row_count() == 0
+        assert page.crossmatch_overlay.overlay_stack.currentWidget() is (
+            page.crossmatch_overlay.placeholder
+        )
+    finally:
+        page.deleteLater()
+
+
+@pytest.fixture()
+def project_with_sub(tmp_path):
+    """A tmp project with one session, one sub-frame and one stack."""
+    p = create_project("M 42 subs", root=tmp_path / "projects")
+    session = start_session(p, clock=frozen(T0))
+    store_frame(
+        p, session, KIND_SUB,
+        fits_bytes(synthetic_image(32, seed=3), date_obs=DATE1, obj="M 42"),
+        meta={"target": "M 42"},
+    )
+    store_frame(
+        p, session, KIND_STACK,
+        fits_bytes(synthetic_image(64, seed=1), date_obs=DATE2, obj="M 42"),
+        meta={"target": "M 42"},
+    )
+    yield p
+    p.close()
+
+
+def test_page_frame_list_solves_and_crossmatches_stacks_and_subs(
+    qapp, project_with_sub, monkeypatch
+):
+    """ui-layout ticket 05: the Solve & cross-match page lists the project's
+    frames; "Show all frames" reveals the sub-frames, and selecting a SUB row
+    drives BOTH the solve and the cross-match controllers (both follow the
+    shared viewer controller's open frame) — then the page's Solve button
+    plate-solves the selected sub (solver boundary monkeypatched, no
+    network), persisting its WCS."""
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    def fake_solve(**kwargs) -> SolveResult:
+        return SolveResult(
+            wcs=None,
+            cards=dict(CARDS),
+            solver="gaia",
+            solved_at="2026-11-20T22:05:00",
+            center_ra_deg=REQ_RA_DEG,
+            center_dec_deg=REQ_DEC_DEG,
+            n_stars=5,
+            rms_arcsec=0.4,
+            matches=(),
+            rows=(),
+        )
+
+    monkeypatch.setattr(astrometry_session, "solve_frame", fake_solve)
+
+    vc = ViewerController(project_with_sub)
+    sc = SolveController(viewer_controller=vc, invoke_on_main=invoke_on_main)
+    cm = CrossmatchController(viewer_controller=vc, invoke_on_main=invoke_on_main)
+    page = AstrometryPage(
+        solve_controller=sc,
+        viewer_controller=vc,
+        crossmatch_controller=cm,
+        invoke_on_main=invoke_on_main,
+    )
+    try:
+        pump(qapp)
+        # the default list filter shows the stack only (the sub is hidden)
+        assert page.entries.row_count() == 1
+        assert page.entries.row_subtitle(0).startswith("<b>stack</b>")
+        # "Show all frames" reveals the sub
+        page.entries.show_all_button.setChecked(True)
+        assert wait_until(qapp, lambda: page.entries.row_count() == 2)
+        sub = next(info for info in vc.all_stacks if info.kind == "sub")
+        sub_frame_id = sub.frame_id
+        assert sub_frame_id is not None
+        sub_row = next(
+            index
+            for index in range(page.entries.row_count())
+            if page.entries.row_subtitle(index).startswith("<b>sub</b>")
+        )
+        # selecting the sub row opens it in the shared viewer — BOTH the solve
+        # and the cross-match controllers follow it
+        page.entries.list_widget.setCurrentRow(sub_row)
+        assert wait_until(
+            qapp,
+            lambda: sc.snapshot.stack_frame_id == sub_frame_id
+            and cm.snapshot.stack_frame_id == sub_frame_id,
+        )
+        assert page.solve_panel.solve_button.isEnabled()
+        assert page.crossmatch_overlay.stack_label.text() != "no stack open"
+        # the annotated canvas renders the selected sub
+        assert wait_until(qapp, lambda: page.annotated_view.canvas.has_image())
+        # the page's Solve button plate-solves the SUB from this one page
+        page.solve_panel.solve_button.click()
+        assert wait_until(
+            qapp,
+            lambda: not page.solve_panel.busy and sc.snapshot.solved is not None,
+        )
+        assert load_frame_wcs(project_with_sub, sub_frame_id) is not None
+        info = page.annotated_view.info_label.text()
+        assert info.startswith("WCS")
+        assert f"{REQ_RA_DEG:.4f}" in info
     finally:
         page.deleteLater()
 

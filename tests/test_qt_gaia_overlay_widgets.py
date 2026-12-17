@@ -11,12 +11,15 @@ are synthetic tmp projects (reused from tests/test_gaia_overlay.py) and the
 Gaia TAP HTTP boundary ``gaia.query.fetch_gaia_tap_json`` is monkeypatched.
 
 What is asserted when they run: the wiring —
-``build_view("enhance", crossmatch_controller=...)`` hands the shared pure
-controller to the Enhance page's cross-match overlay panel (standalone
-construction creates its own, following the page's viewer controller), and an
-unknown id still raises
+``build_view("astrometry", crossmatch_controller=...)`` hands the shared pure
+controller to the Image ▸ "Solve & cross-match" page's cross-match overlay
+panel (ui-layout ticket 05 moved the panel here from the Enhance page;
+standalone construction creates its own, following the page's viewer
+controller), the Enhance page no longer carries an overlay, and an unknown
+id still raises
 :class:`~seestar_controller.ui.state.UnknownViewError`. Behavior against a
-tmp project with one synthetic WCS stack: selecting the stack shows the
+tmp project with one synthetic WCS stack: selecting the stack (through the
+page's own frame list) shows the
 tone-mapped stack on the :class:`~seestar_controller.qt.viewer.ImageCanvas`,
 the Cross-match button runs the pipeline on a worker thread (store calls
 marshalled to the Qt main loop through
@@ -71,17 +74,21 @@ def wait_until(qapp, predicate, timeout: float = 15.0) -> bool:
 # --- wiring ---------------------------------------------------------------------------------
 
 
-def test_build_view_enhance_wires_crossmatch_overlay(qapp):
+def test_build_view_astrometry_wires_crossmatch_overlay(qapp):
+    """ui-layout ticket 05: the cross-match overlay panel lives on the
+    Image ▸ "Solve & cross-match" page (id "astrometry") now, not on the
+    Enhance page."""
     from seestar_controller.gaia import CrossmatchController as CC
+    from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
     from seestar_controller.qt.views import build_view
 
     cc = CC()
-    page = build_view("enhance", crossmatch_controller=cc)
+    page = build_view("astrometry", crossmatch_controller=cc)
     try:
-        assert isinstance(page, EnhancePage)
-        assert page.view_id == "enhance"
+        assert isinstance(page, AstrometryPage)
+        assert page.view_id == "astrometry"
         assert page.crossmatch_controller is cc
         assert isinstance(page.crossmatch_overlay, CrossmatchOverlayView)
         assert page.crossmatch_overlay.controller is cc
@@ -89,18 +96,29 @@ def test_build_view_enhance_wires_crossmatch_overlay(qapp):
         assert page.crossmatch_overlay.run_button.text() == "Cross-match"
     finally:
         page.deleteLater()
-    # standalone: no controller passed -> the panel's controller follows the
-    # page's own viewer controller
-    standalone = build_view("enhance")
+    # standalone: no controller passed -> the overlay's controller follows
+    # the page's own viewer controller
+    standalone = build_view("astrometry")
     try:
-        assert isinstance(standalone, EnhancePage)
-        assert standalone.crossmatch_overlay.controller is standalone.crossmatch_controller
+        assert isinstance(standalone, AstrometryPage)
+        assert (
+            standalone.crossmatch_overlay.controller
+            is standalone.crossmatch_controller
+        )
         assert (
             standalone.crossmatch_controller.viewer_controller
             is standalone.viewer_controller
         )
     finally:
         standalone.deleteLater()
+    # the Enhance page is the viewer + editor only now (ui-layout ticket 05)
+    enhance = build_view("enhance")
+    try:
+        assert isinstance(enhance, EnhancePage)
+        assert not hasattr(enhance, "crossmatch_overlay")
+        assert not hasattr(enhance, "solve_panel")
+    finally:
+        enhance.deleteLater()
     # an unknown id still raises UnknownViewError
     with pytest.raises(UnknownViewError):
         build_view("no-such-view")
@@ -181,6 +199,68 @@ def test_crossmatch_overlay_runs_and_rematches_cache_first(
         assert len(calls) == 1
     finally:
         view.deleteLater()
+        pump(qapp)
+
+
+def test_solve_crossmatch_page_lists_and_crossmatches_the_stack(
+    qapp, project, stack_frame, tap, cache  # noqa: F811
+):
+    """ui-layout ticket 05: the cross-match runs from the Image ▸ "Solve &
+    cross-match" page itself — select the stack in the page's own frame list,
+    click the page's Cross-match button, and the annotated overlay + status
+    land on the main thread (Gaia TAP boundary mocked)."""
+    from seestar_controller.astrometry import SolveController
+    from seestar_controller.enhance import ViewerController
+    from seestar_controller.qt.astrometry_view import AstrometryPage
+    from seestar_controller.qt.viewer import invoke_on_main
+
+    frame, header = stack_frame
+    calls, arm = tap
+    arm(header, jitter_arcsec=0.8)
+    vc = ViewerController(project)
+    sc = SolveController(viewer_controller=vc, invoke_on_main=invoke_on_main)
+    cc = CrossmatchController(
+        viewer_controller=vc, cache=cache, invoke_on_main=invoke_on_main
+    )
+    page = AstrometryPage(
+        solve_controller=sc,
+        viewer_controller=vc,
+        crossmatch_controller=cc,
+        invoke_on_main=invoke_on_main,
+    )
+    try:
+        pump(qapp)
+        # the page's frame list shows the project's stack; selecting the row
+        # opens it in the shared viewer, which drives the overlay
+        assert page.entries.row_count() == 1
+        assert page.entries.row_subtitle(0).startswith("<b>stack</b>")
+        page.entries.list_widget.setCurrentRow(0)
+        overlay = page.crossmatch_overlay
+        assert wait_until(
+            qapp,
+            lambda: cc.snapshot.stack_frame_id == frame.id
+            and overlay.canvas.has_image(),
+        )
+        # the page's Cross-match button runs the pipeline on a worker thread
+        overlay.run_button.click()
+        assert overlay.busy
+        assert wait_until(
+            qapp,
+            lambda: bool(cc.snapshot.rows)
+            and "matched" in overlay.status_label.text()
+            and not overlay.busy,
+        )
+        snap = cc.snapshot
+        assert snap.error is None
+        assert snap.image is not None
+        assert len(calls) == 1  # one Gaia TAP query
+        assert sum(1 for r in snap.rows if r.matched) == len(STARS)
+        # the solve panel targets the same frame (solve + cross-match from
+        # this one page)
+        assert page.solve_panel.solve_button.isEnabled()
+        assert sc.snapshot.stack_frame_id == frame.id
+    finally:
+        page.deleteLater()
         pump(qapp)
 
 
