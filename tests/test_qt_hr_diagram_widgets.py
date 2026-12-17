@@ -567,10 +567,12 @@ def test_prepare_panel_hidden_for_crossmatched_frame(qapp, selected_view):
     assert view.prepare_panel.isHidden()
 
 
-def test_empty_states_guide_to_projects(qapp, tmp_path):
-    """hr-workflow ticket 01: actionable empty states — no project and a
+def test_empty_states_guide_to_stacking(qapp, tmp_path):
+    """ui-layout ticket 06: actionable empty states — no project and a
     project without frames both explain the next step and offer the
-    "Go to Projects" button (wired to ``show_view``)."""
+    "Go to Stacking" button, wired to ``show_view("stacking")`` (retargeted
+    from Projects to Image ▸ Stacking; hr-workflow ticket 01 introduced
+    the button)."""
     from seestar_controller import store
     from seestar_controller.qt.hr_diagram_view import HrDiagramView
 
@@ -587,9 +589,11 @@ def test_empty_states_guide_to_projects(qapp, tmp_path):
         pump(qapp)
         assert view.stack.currentIndex() == 0
         assert "No project open" in view.placeholder_label.text()
-        assert not view.goto_projects_button.isHidden()
-        view.goto_projects_button.click()
-        assert shown == ["projects"]
+        assert "Stacking" in view.placeholder_label.text()
+        assert view.goto_stacking_button.text() == "Go to Stacking"
+        assert not view.goto_stacking_button.isHidden()
+        view.goto_stacking_button.click()
+        assert shown == ["stacking"]
         # a project without any frames
         p = store.create_project("Empty", root=tmp_path / "projects")
         try:
@@ -598,7 +602,10 @@ def test_empty_states_guide_to_projects(qapp, tmp_path):
             assert view.stack.currentIndex() == 0
             assert "No frames" in view.placeholder_label.text()
             assert "Stack subs" in view.placeholder_label.text()
-            assert not view.goto_projects_button.isHidden()
+            assert "Image ▸ Stacking" in view.placeholder_label.text()
+            assert not view.goto_stacking_button.isHidden()
+            view.goto_stacking_button.click()
+            assert shown == ["stacking", "stacking"]
         finally:
             p.close()
     finally:
