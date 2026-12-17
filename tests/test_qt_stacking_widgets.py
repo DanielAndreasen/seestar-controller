@@ -6,7 +6,8 @@ installed they run headless on the offscreen QPA platform
 
 What is asserted when they run: ``build_view("stacking")`` returns the real
 :class:`~seestar_controller.qt.stacking_view.StackingView` (not a
-placeholder; ``movers`` is still the placeholder); the page lists the open
+placeholder; ``movers`` got its real Science ▸ Astrometry page in ui-layout
+ticket 07); the page lists the open
 project's sessions (id, status, per-kind frame counts) with **Stack subs**
 / **Stitch mosaic** buttons — the actions MOVED out of the Projects page
 (asserted in test_qt_projects_widgets.py); Stack subs median-combines the
@@ -171,7 +172,6 @@ def _tile_project(project_controller, name="mosaic me"):
 def test_build_view_stacking_returns_the_real_page(qapp, state, project_controller):
     from seestar_controller.qt.stacking_view import StackingView
     from seestar_controller.qt.views import (
-        PlaceholderView,
         QtStackingPage,
         build_view,
     )
@@ -184,10 +184,12 @@ def test_build_view_stacking_returns_the_real_page(qapp, state, project_controll
         assert page.controller is project_controller
     finally:
         page.deleteLater()
-    # movers is still the placeholder page
+    # ui-layout ticket 07: movers is the real Science ▸ Astrometry page now
+    from seestar_controller.qt.movers_view import MoversPage
+
     movers = build_view("movers")
     try:
-        assert isinstance(movers, PlaceholderView)
+        assert isinstance(movers, MoversPage)
         assert movers.view_id == "movers"
     finally:
         movers.deleteLater()

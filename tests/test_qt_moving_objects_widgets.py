@@ -11,10 +11,12 @@ MPC HTTP boundary ``moving_objects.mpc.fetch_mpc_checker_json`` is
 monkeypatched.
 
 What is asserted when they run: the wiring —
-``build_view("photometry", mover_controller=...)`` hands the shared pure
-controller to the Photometry page's Movers tab (standalone construction
-creates its own, following the page's viewer controller), and an unknown id
-still raises
+``build_view("movers", mover_controller=..., viewer_controller=...)`` hands the
+shared pure controller to the Science ▸ Astrometry page's
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView` (the
+Movers overlay moved out of the Photometry page in ui-layout ticket 07;
+standalone construction creates its own, following the page's viewer
+controller), and an unknown id still raises
 :class:`~seestar_controller.ui.state.UnknownViewError`. Behavior against a
 tmp project with one synthetic session (one injected linear mover): the
 session dropdown lists/selects the session, the annotated frame shows on the
@@ -93,30 +95,43 @@ def _controller(project, tmp_path):
 # --- wiring ---------------------------------------------------------------------------------
 
 
-def test_build_view_photometry_wires_mover_controller(qapp):
+def test_build_view_movers_wires_mover_controller(qapp):
+    from seestar_controller.enhance import ViewerController
     from seestar_controller.moving_objects import MoverController as MC
     from seestar_controller.qt.mover_overlay_view import MoverOverlayView
+    from seestar_controller.qt.movers_view import MoversPage
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.views import build_view
 
-    mc = MC()
-    page = build_view("photometry", mover_controller=mc)
+    # ui-layout ticket 07: the Movers overlay lives on the Science ▸
+    # Astrometry page (id "movers"), not on the Photometry page anymore
+    vc = ViewerController()
+    mc = MC(viewer_controller=vc)
+    page = build_view("movers", mover_controller=mc, viewer_controller=vc)
     try:
-        assert isinstance(page, PhotometryPage)
-        assert page.view_id == "photometry"
+        assert isinstance(page, MoversPage)
+        assert page.view_id == "movers"
         assert page.mover_controller is mc
+        assert page.viewer_controller is vc
         assert isinstance(page.mover_overlay, MoverOverlayView)
         assert page.mover_overlay.controller is mc
         assert page.mover_overlay.mover_controller is mc
-        # the Movers tab is the overlay widget itself
-        assert page.tab_widget.widget(3) is page.mover_overlay
     finally:
         page.deleteLater()
-    # standalone: no controller passed -> the view creates its own, following
-    # the page's own viewer controller
-    standalone = build_view("photometry")
+    # the Photometry page no longer hosts the overlay (Variables stays)
+    photometry = build_view("photometry")
     try:
-        assert isinstance(standalone, PhotometryPage)
+        assert isinstance(photometry, PhotometryPage)
+        assert not hasattr(photometry, "mover_overlay")
+        assert not hasattr(photometry, "mover_controller")
+        assert photometry.tab_widget.count() == 3
+    finally:
+        photometry.deleteLater()
+    # standalone: no controllers passed -> the page creates its own, following
+    # the page's own viewer controller
+    standalone = build_view("movers")
+    try:
+        assert isinstance(standalone, MoversPage)
         assert standalone.mover_overlay.controller is standalone.mover_controller
         assert (
             standalone.mover_controller.viewer_controller

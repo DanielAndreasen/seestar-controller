@@ -52,10 +52,12 @@ toolkit-free controllers of :mod:`seestar_controller.ui` remain there.
   trend plots — driven by the pure
   :mod:`seestar_controller.frame_quality` controller), and
   :mod:`.gaia_overlay_view` + :mod:`.mover_overlay_view` +
-  :mod:`.variable_scan_view` (pyside6-migration ticket 08: the overlay views
-  — the cross-match overlay panel (of the Image ▸ "Solve & cross-match"
-  page since ui-layout ticket 05) and the Variables /
-  Movers tabs of the Photometry page — image + overlay rendering on
+  :mod:`.variable_scan_view` + :mod:`.movers_view` (pyside6-migration ticket 08:
+  the overlay views — the cross-match overlay panel (of the Image ▸
+  "Solve & cross-match" page since ui-layout ticket 05), the Variables tab
+  of the Photometry page, and (since ui-layout ticket 07) the Movers overlay
+  hosted by the Science ▸ Astrometry page
+  :class:`~seestar_controller.qt.movers_view.MoversPage` — image + overlay rendering on
   :class:`~seestar_controller.qt.viewer.ImageCanvas`, driven by the pure
   :mod:`seestar_controller.gaia` / :mod:`seestar_controller.moving_objects`
   / :mod:`seestar_controller.variable_scan` controllers), and
@@ -123,6 +125,8 @@ _WIDGET_EXPORTS = {
     "ImageViewer": "viewer",
     "EntryListWidget": "viewer",
     "MoverOverlayView": "mover_overlay_view",
+    "MoversPage": "movers_view",
+    "QtMoversPage": "views",
     "AnalysisPlotCanvas": "lightcurve_view",
     "LightcurveCanvas": "lightcurve_view",
     "LightcurvePage": "lightcurve_view",
@@ -199,6 +203,7 @@ __all__ = [
     "LightcurveView",
     "MagPlotCanvas",
     "MoverOverlayView",
+    "MoversPage",
     "NavGroup",
     "NotificationLogDialog",
     "NotificationToasts",

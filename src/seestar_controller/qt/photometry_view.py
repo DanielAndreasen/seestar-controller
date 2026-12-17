@@ -1,7 +1,8 @@
 """The Photometry page — the PySide6 port of
 :mod:`seestar_controller.ui.views.PhotometryView`'s photometry parts
 (pyside6-migration ticket 04: the star picker + suggestions panel + results
-panel; pyside6-migration ticket 08: the Variables and Movers tabs).
+panel; pyside6-migration ticket 08: the Variables tab — the Movers tab moved
+out to the Science ▸ Astrometry page in ui-layout ticket 07).
 
 This module imports ``PySide6`` at module top (it is a widget module, the
 only place allowed to): it is never imported by the pure layer or eagerly by
@@ -19,10 +20,9 @@ aperture overlay + hover sky-coord readout on the right), **Run photometry**
 chooser + Run + measurements table + mag-vs-jd plot), **Variables** (the
 :class:`~seestar_controller.qt.variable_scan_view.VariableScanView` — the
 ranked variable-candidate list with the selected candidate's lightcurve +
-blink, pyside6-migration ticket 08) and **Movers** (the
-:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView` — the
-annotated overlay/blink view of the session's movers, pyside6-migration
-ticket 08).
+blink, pyside6-migration ticket 08). The former **Movers** tab lives on the
+Science ▸ Astrometry page since ui-layout ticket 07
+(:class:`~seestar_controller.qt.movers_view.MoversPage`).
 
 :class:`PhotometryPage` is driven by the app's shared pure controllers —
 ``picker_controller`` (the
@@ -31,9 +31,7 @@ shared ``viewer_controller``), ``suggest_controller`` (the
 :class:`~seestar_controller.photometry.suggest.SuggestionController` bound to
 the pick controller), ``run_controller`` (the
 :class:`~seestar_controller.photometry.run.RunController` bound to the pick
-controller), ``mover_controller`` (the
-:class:`~seestar_controller.moving_objects.overlay.MoverController`
-following the shared viewer controller's project) and ``scan_controller``
+controller) and ``scan_controller``
 (the :class:`~seestar_controller.variable_scan.controller.ScanController`
 following the shared viewer controller's project) — passed in via
 :func:`seestar_controller.qt.views.build_view`; fresh ones are created when
@@ -57,13 +55,11 @@ from PySide6.QtWidgets import (
 )
 
 from seestar_controller.enhance.viewer_controller import ViewerController
-from seestar_controller.moving_objects import MoverController
 from seestar_controller.photometry.picking import PickController
 from seestar_controller.photometry.run import RunController
 from seestar_controller.photometry.suggest import SuggestionController
 from seestar_controller.variable_scan import ScanController
 
-from .mover_overlay_view import MoverOverlayView
 from .results_view import ResultsPanel
 from .star_picker import NameResolver, StarPickerView
 from .variable_scan_view import VariableScanView
@@ -76,20 +72,20 @@ _qt_invoke_on_main = invoke_on_main
 #: The page's workflow tabs — ``(tab id, title)``, in tab order. Mirrors
 #: ``seestar_controller.ui.views.PHOTOMETRY_TABS`` (the GTK page); defined here
 #: because the GTK module is a widget-layer module the pure/qt layers must not
-#: import.
+#: import. ui-layout ticket 07: the Movers tab moved to the Science ▸ Astrometry
+#: page, so the page has three tabs again (the GTK ``movers`` entry moved with it).
 PHOTOMETRY_TABS: tuple[tuple[str, str], ...] = (
     ("pick", "Pick stars"),
     ("run", "Run photometry"),
     ("variables", "Variables"),
-    ("movers", "Movers"),
 )
 
 
 class PhotometryPage(QWidget):
     """The Photometry page: a tab per workflow — Pick stars (the star picker
-    with the catalog-comps panel), Run photometry (the results panel),
-    Variables (the variable-scan candidate view) and Movers (the mover
-    overlay/blink view).
+    with the catalog-comps panel), Run photometry (the results panel) and
+    Variables (the variable-scan candidate view; the Movers tab moved to the
+    Science ▸ Astrometry page in ui-layout ticket 07).
 
     ``picker_controller`` is the app's shared
     :class:`~seestar_controller.photometry.picking.PickController` (it follows
@@ -99,12 +95,10 @@ class PhotometryPage(QWidget):
     ``suggest_controller`` the shared catalog-assist
     :class:`~seestar_controller.photometry.suggest.SuggestionController`,
     ``run_controller`` the shared
-    :class:`~seestar_controller.photometry.run.RunController`,
-    ``mover_controller`` the shared
-    :class:`~seestar_controller.moving_objects.overlay.MoverController` and
+    :class:`~seestar_controller.photometry.run.RunController` and
     ``scan_controller`` the shared
     :class:`~seestar_controller.variable_scan.controller.ScanController`
-    (both following the shared viewer controller's project) — the app window
+    (following the shared viewer controller's project) — the app window
     passes all of them via
     :func:`seestar_controller.qt.views.build_view`; when omitted, the page
     creates its own following its viewer controller, so it also constructs
@@ -124,7 +118,6 @@ class PhotometryPage(QWidget):
         viewer_controller: ViewerController | None = None,
         suggest_controller: SuggestionController | None = None,
         run_controller: RunController | None = None,
-        mover_controller: MoverController | None = None,
         scan_controller: ScanController | None = None,
         name_resolver: NameResolver | None = None,
         *,
@@ -158,17 +151,10 @@ class PhotometryPage(QWidget):
                 invoke_on_main=self._invoke_on_main,
             )
         )
-        # pyside6-migration ticket 08: the shared mover / scan controllers
-        # (following the shared viewer controller's project) drive the
-        # Movers / Variables tabs
-        self._mover_controller = (
-            mover_controller
-            if mover_controller is not None
-            else MoverController(
-                viewer_controller=self._viewer_controller,
-                invoke_on_main=self._invoke_on_main,
-            )
-        )
+        # pyside6-migration ticket 08: the shared scan controller (following
+        # the shared viewer controller's project) drives the Variables tab
+        # (the Movers tab moved to the Science ▸ Astrometry page, ui-layout
+        # ticket 07)
         self._scan_controller = (
             scan_controller
             if scan_controller is not None
@@ -196,14 +182,10 @@ class PhotometryPage(QWidget):
         self._variable_scan_view = VariableScanView(
             self._scan_controller, invoke_on_main=self._invoke_on_main
         )
-        self._mover_overlay = MoverOverlayView(
-            self._mover_controller, invoke_on_main=self._invoke_on_main
-        )
         pages: dict[str, QWidget] = {
             "pick": self._picker_widget,
             "run": self._results_panel,
             "variables": self._variable_scan_view,
-            "movers": self._mover_overlay,
         }
         self._tab_ids: list[str] = []
         for tab_id, title in PHOTOMETRY_TABS:
@@ -245,12 +227,6 @@ class PhotometryPage(QWidget):
         return self._run_controller
 
     @property
-    def mover_controller(self) -> MoverController:
-        """The shared mover controller driving the Movers tab (pyside6-migration
-        ticket 08)."""
-        return self._mover_controller
-
-    @property
     def scan_controller(self) -> ScanController:
         """The shared scan controller driving the Variables tab
         (pyside6-migration ticket 08)."""
@@ -260,11 +236,6 @@ class PhotometryPage(QWidget):
     def variable_scan_view(self) -> VariableScanView:
         """The "Variables" tab widget (pyside6-migration ticket 08)."""
         return self._variable_scan_view
-
-    @property
-    def mover_overlay(self) -> MoverOverlayView:
-        """The "Movers" tab widget (pyside6-migration ticket 08)."""
-        return self._mover_overlay
 
     @property
     def tab_widget(self) -> QTabWidget:

@@ -139,11 +139,12 @@ the cross-match overlay panel
 (:class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`,
 driven by the shared
 :class:`~seestar_controller.gaia.overlay.CrossmatchController` following the
-shared viewer controller), and the **Photometry** page's **Variables** /
-**Movers** tabs are the ported
-:class:`~seestar_controller.qt.variable_scan_view.VariableScanView` and
-:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`, driven
-by the shared
+shared viewer controller), the **Photometry** page's **Variables** tab is the
+ported
+:class:`~seestar_controller.qt.variable_scan_view.VariableScanView`, and the
+**Science ▸ Astrometry** page carries the ported
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView` (ui-layout
+ticket 07 moved it out of the Photometry page), driven by the shared
 :class:`~seestar_controller.variable_scan.controller.ScanController` and
 :class:`~seestar_controller.moving_objects.overlay.MoverController` (both
 following the shared viewer controller's project, both marshalling
@@ -403,9 +404,10 @@ class SeestarQtApplication(QApplication):
             picker_controller=self.picker_controller, invoke_on_main=invoke_on_main
         )
         # Overlay views (pyside6-migration ticket 08): the shared pure-layer
-        # mover / scan controllers for the Photometry page's Movers /
-        # Variables tabs, both following the shared viewer controller (the
-        # open project becomes their project), marshalling worker-thread
+        # scan controller for the Photometry page's Variables tab and the
+        # mover controller for the Science ▸ Astrometry page's Movers overlay
+        # (ui-layout ticket 07), both following the shared viewer controller
+        # (the open project becomes their project), marshalling worker-thread
         # results onto the Qt main thread via invoke_on_main.
         self.mover_controller = MoverController(
             viewer_controller=self.viewer_controller, invoke_on_main=invoke_on_main
@@ -978,8 +980,9 @@ class SeestarWindow(QMainWindow):
 
     @property
     def mover_controller(self) -> MoverController:
-        """The shared mover controller (drives the Photometry page's Movers
-        tab, pyside6-migration ticket 08)."""
+        """The shared mover controller (drives the Science ▸ Astrometry
+        page's Movers overlay, pyside6-migration ticket 08 + ui-layout
+        ticket 07)."""
         return self._mover_controller
 
     @property

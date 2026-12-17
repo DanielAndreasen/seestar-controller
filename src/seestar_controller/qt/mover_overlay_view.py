@@ -37,7 +37,9 @@ The view is a thin observer over the UNCHANGED pure
 :class:`~seestar_controller.moving_objects.overlay.MoverController` (the app
 owns one shared instance, following the shared viewer controller's project;
 the window passes it down via :func:`seestar_controller.qt.views.build_view`
-to the Photometry page, which embeds this widget as its "Movers" tab). It
+to the Science ▸ Astrometry page, which hosts this widget as its whole
+content since ui-layout ticket 07 — it moved out of the Photometry page's
+former "Movers" tab). It
 re-renders on every frozen
 :class:`~seestar_controller.moving_objects.overlay.MoverSnapshot`; listener
 notifications that arrive from a worker thread are marshalled onto the Qt

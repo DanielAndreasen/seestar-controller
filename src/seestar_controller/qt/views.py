@@ -28,10 +28,12 @@ stars" tab with the star picker + catalog-comps panel and the "Run
 photometry" tab with the results panel, driven by the shared pure
 viewer / pick / suggest / run controllers passed in via :func:`build_view`;
 pyside6-migration ticket 08 ports its "Variables" tab (the
-:class:`~seestar_controller.qt.variable_scan_view.VariableScanView`) and
-"Movers" tab (the
-:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`),
-driven by the shared pure scan / mover controllers).
+:class:`~seestar_controller.qt.variable_scan_view.VariableScanView`),
+driven by the shared pure scan controller; its "Movers" tab (the
+:class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`, driven
+by the shared pure mover controller) moved to the **Science ▸ Astrometry**
+page in ui-layout ticket 07
+(:class:`~seestar_controller.qt.movers_view.MoversPage`).
 The **Solve & cross-match** page (the re-homed Astrometry page, ui-layout
 ticket 05) is ported too (pyside6-migration ticket 05 —
 :class:`~seestar_controller.qt.astrometry_view.AstrometryPage`: the frame
@@ -88,7 +90,9 @@ Astrometry, H-R diagram). Existing pure-layer view ids stay stable where a
 page is re-homed (observe -> "Plan", astrometry -> Image "Solve &
 cross-match", enhance -> Image "Enhance"); new ids only for the genuinely
 new pages (status, stacking, movers — status got its real page in
-ui-layout ticket 02, stacking in ticket 04; movers is still a placeholder).
+ui-layout ticket 02, stacking in ticket 04, movers in ticket 07: the
+Science ▸ Astrometry page hosting the Movers overlay moved out of the
+Photometry page).
 :data:`QT_VIEWS` is :data:`NAVIGATION` flattened
 (group headers excluded — one sidebar row + one stack page per view), with
 the Qt-only :data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer
@@ -136,6 +140,7 @@ from .enhance_view import EnhancePage
 from .finding_chart_view import FindingChartView
 from .hr_diagram_view import HrDiagramView
 from .lightcurve_view import LightcurvePage
+from .movers_view import MoversPage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
 from .projects_view import ProjectsView
@@ -164,9 +169,10 @@ class NavGroup:
 #: view ids stay STABLE where a page is re-homed/relabelled — ``observe``
 #: becomes "Plan", ``astrometry`` moves under Image as "Solve & cross-match",
 #: ``enhance`` moves under Image as "Enhance"; new ids only for the
-#: genuinely new pages (``status`` and ``stacking`` got their real pages in
-#: ui-layout tickets 02 and 04; ``movers`` is still a placeholder page — its
-#: content lands in ticket 07).
+#: genuinely new pages (``status``, ``stacking`` and ``movers`` all have
+#: their real pages now — tickets 02, 04 and 07; ``movers`` is the Science
+#: ▸ Astrometry page hosting the Movers overlay moved out of the Photometry
+#: page in ticket 07).
 NAVIGATION: tuple[View | NavGroup, ...] = (
     view_by_id("status"),  # Status (new page)
     view_by_id("projects"),  # Projects
@@ -185,7 +191,7 @@ NAVIGATION: tuple[View | NavGroup, ...] = (
             view_by_id("photometry"),
             view_by_id("lightcurve"),
             view_by_id("movers"),  # Astrometry (new id; the Movers overlay
-            # moves here in a later ticket)
+            # moved here from the Photometry page in ticket 07)
             view_by_id("hr-diagram"),
         ),
     ),
@@ -241,8 +247,9 @@ class PlaceholderView(QWidget):
     """A placeholder page for a view whose content has not landed yet: a
     centered note naming the view. ui-layout ticket 01: the genuinely new
     navigation ids started as placeholders here — ``status`` got its real
-    page in ticket 02, ``stacking`` in ticket 04; ``movers`` is still a
-    placeholder until its content ticket (07) moves the real page in."""
+    page in ticket 02, ``stacking`` in ticket 04 and ``movers`` (the
+    Science ▸ Astrometry page) in ticket 07, so no registry entry is a
+    placeholder anymore; the class remains as the fallback for future ids."""
 
     def __init__(self, view_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -462,6 +469,20 @@ class QtStackingPage(StackingView):
         super().__init__(**kwargs)
 
 
+class QtMoversPage(MoversPage):
+    """The Science ▸ Astrometry page (ui-layout ticket 07): the Movers
+    overlay moved out of the Photometry page —
+    :class:`~seestar_controller.qt.movers_view.MoversPage` hosting the
+    :class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`,
+    driven by the shared mover controller following the shared viewer
+    controller (the pure-layer view id ``"movers"`` is
+    :attr:`MoversPage.view_id`), so the window can treat every page
+    uniformly."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+
+
 def build_view(
     view_id: str,
     *,
@@ -495,8 +516,9 @@ def build_view(
 
     Raises :class:`~seestar_controller.ui.state.UnknownViewError` for an id
     neither in the pure-layer view list nor in :data:`EXTRA_VIEWS` (see
-    :func:`qt_view_by_id`). The genuinely new ui-layout id ``movers`` still
-    builds a :class:`PlaceholderView` page — its content lands in ticket 07;
+    :func:`qt_view_by_id`). The genuinely new ui-layout id ``movers`` builds
+    the real Science ▸ Astrometry page (ui-layout ticket 07: the Movers
+    overlay moved out of the Photometry page onto it);
     ``status`` builds the real Status page (ui-layout ticket 02: the
     connection panel + live preview + scope toggles/telemetry + weather +
     read-only queue preview, moved off the toolbar/Observe page) and
@@ -513,13 +535,18 @@ def build_view(
     standalone; ui-layout ticket 05: the Enhance page is the viewer + editor
     only — its former solve panel and cross-match overlay moved to the
     "astrometry" page below); ``picker_controller`` / ``viewer_controller`` /
-    ``suggest_controller`` / ``run_controller`` are forwarded to the
+    ``suggest_controller`` / ``run_controller`` / ``scan_controller`` are forwarded to the
     Photometry page (pyside6-migration ticket 04 — fresh controllers are
     created when omitted, following the page's own viewer controller, so the
-    page also constructs standalone); ``mover_controller`` /
-    ``scan_controller`` are forwarded to the Photometry page's Movers /
-    Variables tabs (pyside6-migration ticket 08 — fresh controllers following
-    the page's own viewer controller are created when omitted); ``viewer_controller`` /
+    page also constructs standalone; pyside6-migration ticket 08 added the
+    Variables tab's ``scan_controller``); ``mover_controller`` /
+    ``viewer_controller`` / ``show_view`` are forwarded to the Science ▸
+    Astrometry page (ui-layout ticket 07 — the page hosting the Movers
+    overlay, moved out of the Photometry page:
+    :class:`~seestar_controller.qt.movers_view.MoversPage` embedding the
+    :class:`~seestar_controller.qt.mover_overlay_view.MoverOverlayView`
+    of pyside6-migration ticket 08, driven by the shared pure mover
+    controller following the shared viewer controller); ``viewer_controller`` /
     ``solve_controller`` / ``crossmatch_controller`` / ``show_toast`` are
     forwarded to the Image ▸ "Solve & cross-match" page (the re-homed
     Astrometry page — pyside6-migration ticket 05 plus ui-layout ticket 05:
@@ -670,6 +697,9 @@ def build_view(
             kwargs["invoke_on_main"] = invoke_on_main
         return QtEnhancePage(**kwargs)
     if view_id == "photometry":
+        # ui-layout ticket 07: the Movers tab is gone from this page — the
+        # mover controller is forwarded to the Science ▸ Astrometry page
+        # (the "movers" branch below)
         kwargs = {}
         if viewer_controller is not None:
             kwargs["viewer_controller"] = viewer_controller
@@ -679,13 +709,27 @@ def build_view(
             kwargs["suggest_controller"] = suggest_controller
         if run_controller is not None:
             kwargs["run_controller"] = run_controller
-        if mover_controller is not None:
-            kwargs["mover_controller"] = mover_controller
         if scan_controller is not None:
             kwargs["scan_controller"] = scan_controller
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         return QtPhotometryPage(**kwargs)
+    if view_id == "movers":
+        # ui-layout ticket 07: the Science ▸ Astrometry page — the real
+        # page hosting the Movers overlay (moved out of the Photometry page),
+        # driven by the shared mover controller following the shared viewer
+        # controller (fresh ones are created when omitted, so the page also
+        # constructs standalone); ``show_view`` is the window's view switch
+        kwargs = {}
+        if mover_controller is not None:
+            kwargs["mover_controller"] = mover_controller
+        if viewer_controller is not None:
+            kwargs["viewer_controller"] = viewer_controller
+        if show_view is not None:
+            kwargs["show_view"] = show_view
+        if invoke_on_main is not None:
+            kwargs["invoke_on_main"] = invoke_on_main
+        return QtMoversPage(**kwargs)
     if view_id == "astrometry":
         # ui-layout ticket 05: the Image ▸ "Solve & cross-match" page — the
         # solve panel + the annotated WCS canvas + the Gaia cross-match

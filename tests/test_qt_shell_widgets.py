@@ -13,10 +13,11 @@ controllers, the App > Settings… action opens the settings dialog bound to
 the shared pure SettingsController (live validation gates Save, save()
 persists), the toast area is fed by the pure NotificationBus through the
 NotificationToasts presenter (severity-based timeouts, main-thread
-marshalling, detach stops), build_view returns placeholders for the
-not-yet-ported views (ui-layout ticket 01: the new stacking/movers ids;
-ticket 02 gave status its real Status page, ticket 04 gave stacking its
-real Image ▸ Stacking page — only movers is still a placeholder) and raises
+marshalling, detach stops), build_view returns the real page for every
+registry id (ui-layout ticket 01 added the new stacking/movers ids as
+placeholders; ticket 02 gave status its real Status page, ticket 04 gave
+stacking its real Image ▸ Stacking page, ticket 07 gave movers its real
+Science ▸ Astrometry page hosting the Movers overlay) and raises
 UnknownViewError
 for unknown ids, the sidebar renders the
 grouped ui-layout registry with non-selectable Image/Science headers, and
@@ -571,13 +572,15 @@ def test_astrometry_page_is_wired_in_the_window_navigation(qt_app, window):
 def test_overlay_views_are_wired_in_the_window(qt_app, window):
     """pyside6-migration ticket 08 + ui-layout ticket 05: the Image ▸ "Solve
     & cross-match" page carries the cross-match overlay panel (moved here
-    from the Enhance page) and the Photometry page's Variables / Movers tabs
+    from the Enhance page), the Photometry page's Variables tab, and (since
+    ui-layout ticket 07) the Science ▸ Astrometry page's Movers overlay
     are the ported overlay views — all wired to the app's shared pure
     controllers (which follow the shared viewer controller)."""
     from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.gaia_overlay_view import CrossmatchOverlayView
     from seestar_controller.qt.mover_overlay_view import MoverOverlayView
+    from seestar_controller.qt.movers_view import MoversPage
     from seestar_controller.qt.photometry_view import PhotometryPage
     from seestar_controller.qt.variable_scan_view import VariableScanView
 
@@ -597,27 +600,37 @@ def test_overlay_views_are_wired_in_the_window(qt_app, window):
     assert window.scan_controller is qt_app.scan_controller
     assert qt_app.mover_controller.viewer_controller is qt_app.viewer_controller
     assert qt_app.scan_controller.viewer_controller is qt_app.viewer_controller
-    assert isinstance(page.mover_overlay, MoverOverlayView)
-    assert page.mover_overlay.controller is qt_app.mover_controller
+    # ui-layout ticket 07: the Movers overlay lives on the Science ▸
+    # Astrometry page, NOT in the Photometry page anymore
+    movers_page = window.view_page("movers")
+    assert isinstance(movers_page, MoversPage)
+    assert movers_page.view_id == "movers"
+    assert isinstance(movers_page.mover_overlay, MoverOverlayView)
+    assert movers_page.mover_overlay.controller is qt_app.mover_controller
+    assert movers_page.mover_controller is qt_app.mover_controller
+    assert movers_page.viewer_controller is qt_app.viewer_controller
+    assert not hasattr(page, "mover_overlay")
+    # the Photometry page's tabs are the picker / results / variables widgets
     assert isinstance(page.variable_scan_view, VariableScanView)
     assert page.variable_scan_view.controller is qt_app.scan_controller
     # the tabs are the real widgets, not placeholders
+    assert page.tab_widget.count() == 3
     assert page.tab_widget.widget(2) is page.variable_scan_view
-    assert page.tab_widget.widget(3) is page.mover_overlay
 
 
-def test_build_view_placeholders_and_unknown_id(qt_app):
+def test_build_view_real_pages_and_unknown_id(qt_app):
     from seestar_controller.qt.astrometry_view import AstrometryPage
     from seestar_controller.qt.enhance_view import EnhancePage
     from seestar_controller.qt.hr_diagram_view import HrDiagramView
     from seestar_controller.qt.lightcurve_view import LightcurvePage
+    from seestar_controller.qt.movers_view import MoversPage
     from seestar_controller.qt.photometry_view import PhotometryPage
 
     # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
     # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12);
     # ui-layout ticket 02: status got its real Status page, ticket 04:
-    # stacking got its real Image ▸ Stacking page (movers is still a
-    # placeholder until its content ticket lands)
+    # stacking got its real Image ▸ Stacking page, ticket 07: movers got its
+    # real Science ▸ Astrometry page (the Movers overlay's new home)
     from seestar_controller.qt.views import (
         PlaceholderView,
         QtProjectsPage,
@@ -642,12 +655,12 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     assert page.view_id == "projects"
     from seestar_controller.qt.views import QT_VIEW_IDS
 
-    placeholder = build_view("movers")
-    assert isinstance(placeholder, PlaceholderView)
-    assert placeholder.view_id == "movers"
+    # ui-layout ticket 07: movers is the real Science ▸ Astrometry page now
+    movers_page = build_view("movers")
+    assert isinstance(movers_page, MoversPage)
+    assert movers_page.view_id == "movers"
+    # no registry id builds a placeholder anymore
     for view_id in QT_VIEW_IDS:
-        if view_id == "movers":
-            continue
         assert not isinstance(build_view(view_id), PlaceholderView)
     with pytest.raises(UnknownViewError):
         build_view("no-such-view")
