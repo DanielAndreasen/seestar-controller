@@ -6,7 +6,9 @@ the legacy GTK4/libadwaita widget modules were deleted; only the pure,
 toolkit-free controllers of :mod:`seestar_controller.ui` remain there.
 
 - **Widget layer (this package)** — :mod:`.app` (the ``QApplication`` +
-  main window: top toolbar with the connection panel + notifications button,
+  main window: top toolbar with the project/scope strip + notifications +
+  settings buttons (ui-layout ticket 02 moved the connection panel onto the
+  Status page),
   sidebar navigation over a ``QStackedWidget``, toast area, settings-dialog
   hook point, geometry save/restore through the pure
   :mod:`seestar_controller.ui.state`), :mod:`.views` (the view factory —

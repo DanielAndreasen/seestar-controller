@@ -20,18 +20,23 @@ needed to install. Widget tests run headless with
 ``QT_QPA_PLATFORM=offscreen``.
 
 Window layout (documented choice): a :class:`QMainWindow` with a top
-:class:`QToolBar` (the Qt stand-in for the GTK header bar) holding the
-:class:`~seestar_controller.qt.connection_panel.ConnectionPanel` on the
-left (pyside6-migration ticket 02 — Connect/Disconnect button + status
-label), then an expanding spacer, then the
+:class:`QToolBar` (the Qt stand-in for the GTK header bar) holding an
+expanding spacer, then the
 :class:`~seestar_controller.qt.toolbar_strip.ToolbarStrip` (ui-layout
 ticket 01 — the current project name +, when connected, the scope stats:
 temperature, battery/charging) and the notifications + settings buttons on
 the right (the notifications button opens the user-invoked
 :class:`~seestar_controller.qt.notification_log.NotificationLogDialog`,
 the settings button the
-:class:`~seestar_controller.qt.settings_dialog.SettingsDialog`);
-the central widget is a vertical box: a horizontal :class:`QSplitter`
+:class:`~seestar_controller.qt.settings_dialog.SettingsDialog`).
+ui-layout ticket 02: the toolbar keeps ONLY the strip + Notifications +
+Settings — the
+:class:`~seestar_controller.qt.connection_panel.ConnectionPanel`
+(Connect/Disconnect + status) moved onto the **Status** page
+(:class:`~seestar_controller.qt.status_view.StatusView`, built by
+:func:`seestar_controller.qt.views.build_view` with ``"status"``), which
+also carries the live preview, the scope toggles/telemetry, the weather
+readout and a read-only plan/queue preview; the central widget is a vertical box: a horizontal :class:`QSplitter`
 (sidebar :class:`QListWidget` rendering the grouped
 :data:`~seestar_controller.qt.views.NAVIGATION` registry — top-level view
 rows plus non-selectable group-header rows for Image / Science — +
@@ -57,9 +62,10 @@ the Qt main thread, so worker-thread results and device lifecycle events
 are applied on the main thread) and a shared
 :class:`~seestar_controller.ui.notifications.NotificationBus` +
 :class:`~seestar_controller.ui.notifications.NotificationController`. The
-window's toolbar carries a
+Status page carries a
 :class:`~seestar_controller.qt.connection_panel.ConnectionPanel` observing
-the connection controller, and a notifications button (plus the App >
+the connection controller (ui-layout ticket 02 — moved off the toolbar),
+and the window's toolbar carries a notifications button (plus the App >
 Notifications… action) that opens the user-invoked
 :class:`~seestar_controller.qt.notification_log.NotificationLogDialog`
 listing the bus log; a
@@ -265,6 +271,7 @@ from seestar_controller.variable_scan import ScanController
 from .connection_panel import ConnectionPanel
 from .notification_log import NotificationLogDialog
 from .settings_dialog import SettingsDialog
+from .status_view import StatusView
 from .toast import NotificationToasts, ToastArea
 from .toolbar_strip import ToolbarStrip
 from .views import NAVIGATION, NavGroup, build_view
@@ -669,13 +676,12 @@ class SeestarWindow(QMainWindow):
         quit_action.triggered.connect(self.close)
         app_menu.addAction(quit_action)
 
-        # --- toolbar: the header-bar stand-in (connection panel left, the
-        # project/scope strip + notifications + settings buttons right) ------
+        # --- toolbar: the header-bar stand-in (ui-layout ticket 02: the
+        # connection panel moved onto the Status page — the toolbar keeps
+        # only the project/scope strip + notifications + settings buttons) --
         toolbar = QToolBar("main")
         toolbar.setObjectName("mainToolBar")
         toolbar.setMovable(False)
-        self._connection_panel = ConnectionPanel(self._connection_controller)
-        toolbar.addWidget(self._connection_panel)
         spacer = QWidget()
         spacer.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
@@ -683,7 +689,8 @@ class SeestarWindow(QMainWindow):
         toolbar.addWidget(spacer)
         # ui-layout ticket 01: the strip showing the current project name and,
         # when connected, the scope stats (temperature, battery/charging),
-        # next to the Notifications + Settings buttons
+        # next to the Notifications + Settings buttons (the connection panel
+        # is NOT here anymore — it lives on the Status page, ticket 02)
         self._toolbar_strip = ToolbarStrip(
             self._connection_controller, self._project_controller
         )
@@ -756,6 +763,7 @@ class SeestarWindow(QMainWindow):
                 self._stack_index[view.id] = len(self._stack_index)
                 page = build_view(
                     view.id,
+                    connection_controller=self._connection_controller,
                     queue_controller=self._queue_controller,
                     observe_controller=self._observe_controller,
                     viewer_controller=self._viewer_controller,
@@ -875,9 +883,13 @@ class SeestarWindow(QMainWindow):
         return self._connection_controller
 
     @property
-    def connection_panel(self) -> ConnectionPanel:
-        """The toolbar connection panel (connect button + status label)."""
-        return self._connection_panel
+    def connection_panel(self) -> ConnectionPanel | None:
+        """The connection panel (connect button + status label) — moved onto
+        the Status page by ui-layout ticket 02 (the toolbar keeps only the
+        strip + Notifications + Settings); None when the status page is not
+        built."""
+        page = self.view_page("status")
+        return page.connection_panel if isinstance(page, StatusView) else None
 
     @property
     def notification_bus(self) -> NotificationBus:
@@ -1192,12 +1204,16 @@ class SeestarWindow(QMainWindow):
 
     def _on_mode_changed(self, mode: AppMode) -> None:
         """Mode listener (offline-analysis ticket 01): offline -> reveal the
-        banner and gate every scope-dependent action (the toolbar
-        Connect/Disconnect button, the Observe page's night controls + live
-        preview); connected -> hide the banner and ungate."""
+        banner and gate every scope-dependent action (the Status page's
+        connection panel + scope toggles, the Observe page's night controls);
+        connected -> hide the banner and ungate."""
         offline = mode == AppMode.OFFLINE
         self._offline_banner.setVisible(offline)
-        self._connection_panel.set_scope_gated(offline)
+        # ui-layout ticket 02: the connection panel lives on the Status page —
+        # gate it (and the page's scope panels + preview) there
+        status_page = self.view_page("status")
+        if isinstance(status_page, StatusView):
+            status_page.set_scope_gated(offline)
         observe_page = self.view_page("observe")
         from seestar_controller.qt.observe_view import ObserveView
 

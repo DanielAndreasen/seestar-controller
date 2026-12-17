@@ -1,11 +1,14 @@
-"""Widget-layer tests for the weather readout + logging on the Qt Observe tab
-(weather-logging ticket 01) — these SKIP when PySide6 is not installed
+"""Widget-layer tests for the weather readout + logging on the Qt STATUS
+page (weather-logging ticket 01; ui-layout ticket 02 moved the Weather
+group off the Observe tab onto the Status page) — these SKIP when PySide6
+is not installed
 (headless CI without the `gui` extra) via ``pytest.importorskip("PySide6")``.
 When PySide6 IS installed they run headless on the offscreen QPA platform
 (``QT_QPA_PLATFORM=offscreen`` from tests/conftest.py).
 
-What is asserted when they run: the "Weather" group renders on the Observe
-tab (all rows "—" and both buttons gated while no session is open); opening a
+What is asserted when they run: the "Weather" group renders on the Status
+page's weather panel (all rows "—" and both buttons gated while no session
+is open); opening a
 session (``ObserveViewState.session`` set) starts the poll timer and fetches
 the FIRST sample immediately — the fetch runs on a WORKER thread through the
 injected fake fetcher (NO network), the outcome is marshalled onto the main
@@ -39,11 +42,11 @@ from test_qt_enhance_widgets import pump
 from test_qt_observe_widgets import StubObserveController, wait_until
 
 from seestar_controller.observing import PlanQueueController
-from seestar_controller.qt.observe_view import (
+from seestar_controller.qt.scope_panels import (
     WEATHER_POLL_INTERVAL_MS,
-    ObserveView,
     _ManualWeatherDialog,
 )
+from seestar_controller.qt.status_view import StatusView
 from seestar_controller.qt.viewer import invoke_on_main
 from seestar_controller.store import (
     create_project,
@@ -131,12 +134,15 @@ def fetch_calls():
 
 @pytest.fixture()
 def weather_view(qapp, queue_controller, weather_project, fetch_calls):
-    """An ObserveView wired like the app wires it: real project, a settings
+    """A StatusView wired like the app wires it: real project, a settings
     callable (multi-location list), the fake fetcher, the zero-timer
-    ``invoke_on_main``, and a small poll-timer interval for the tick tests."""
+    ``invoke_on_main``, and a small poll-timer interval for the tick tests.
+    The tests below exercise the page's WEATHER PANEL (the widget the
+    Observe tab used to carry — ui-layout ticket 02 moved it to Status)."""
     project, session_id = weather_project
     stub = StubObserveController(queue_controller, project=project)
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=lambda: SETTINGS_LOCATIONS,
@@ -148,16 +154,37 @@ def weather_view(qapp, queue_controller, weather_project, fetch_calls):
         weather_interval_s=1e9,
         invoke_on_main=invoke_on_main,
     )
-    yield view, stub, project, session_id
-    view.deleteLater()
+    view = page.weather_panel  # the weather panel under test
+    yield view, stub, project, session_id, page
+    page.deleteLater()
     pump(qapp)
+
+
+def _stub_connection(stub):
+    """A minimal ConnectionController-like for the StatusView's connection
+    panel (the stub's connection namespace carries status/device)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        add_listener=lambda listener: None,
+        remove_listener=lambda listener: None,
+        snapshot=SimpleNamespace(
+            status=stub.connection.status,
+            scope_ip="192.168.1.50",
+            scope_state=None,
+            error=None,
+        ),
+        status=stub.connection.status,
+        connect=lambda: None,
+        disconnect=lambda: None,
+    )
 
 
 # --- rendering + session-open driving ---------------------------------------------------------
 
 
 def test_weather_group_renders_placeholders_and_gated_buttons(qapp, weather_view):
-    view, _stub, project, session_id = weather_view
+    view, _stub, project, session_id, _page = weather_view
     pump(qapp)
     assert view.weather_group().title() == "Weather"
     assert set(view.weather_rows()) == {
@@ -185,7 +212,7 @@ def test_session_open_starts_timer_fetches_first_sample_and_logs(qapp, weather_v
     sample immediately: the fetch runs on a worker thread through the fake
     fetcher, lands on the main thread, updates the readout and writes an
     'open-meteo' row into weather_log at the DEFAULT location's coordinates."""
-    view, stub, project, session_id = weather_view
+    view, stub, project, session_id, _page = weather_view
     pump(qapp)
     assert WEATHER_POLL_INTERVAL_MS == 5 * 60 * 1000
     stub.set_snapshot(session=session_id)
@@ -223,19 +250,21 @@ def test_legacy_site_keys_are_the_fallback(qapp, queue_controller, weather_proje
     coordinates (multi-location ticket 01 migration path)."""
     project, session_id = weather_project
     stub = StubObserveController(queue_controller, project=project)
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=lambda: SETTINGS_LEGACY,
         weather_fetcher=fake_fetcher(SAMPLE_PAYLOAD, fetch_calls),
         invoke_on_main=invoke_on_main,
     )
+    view = page.weather_panel  # the weather panel under test
     try:
         stub.set_snapshot(session=session_id)
         assert wait_until(qapp, lambda: view.weather_rows()["temperature"] == "3.5 °C")
         assert "latitude=52.000000" in fetch_calls[0][0]
     finally:
-        view.deleteLater()
+        page.deleteLater()
         pump(qapp)
 
 
@@ -244,13 +273,15 @@ def test_no_location_in_settings_shows_a_status_and_fetches_nothing(
 ):
     project, session_id = weather_project
     stub = StubObserveController(queue_controller, project=project)
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=dict,  # no locations, no legacy site_* keys
         weather_fetcher=fake_fetcher(SAMPLE_PAYLOAD, fetch_calls),
         invoke_on_main=invoke_on_main,
     )
+    view = page.weather_panel  # the weather panel under test
     try:
         stub.set_snapshot(session=session_id)
         pump(qapp)
@@ -258,7 +289,7 @@ def test_no_location_in_settings_shows_a_status_and_fetches_nothing(
         assert fetch_calls == []
         assert weather_for_session(project, session_id) == ()
     finally:
-        view.deleteLater()
+        page.deleteLater()
         pump(qapp)
 
 
@@ -268,7 +299,7 @@ def test_no_location_in_settings_shows_a_status_and_fetches_nothing(
 def test_poll_tick_respects_the_cadence(qapp, weather_view, fetch_calls):
     """A timer tick while the session's latest row is younger than the
     interval fetches NOTHING (the 5-minute cadence)."""
-    view, stub, project, session_id = weather_view
+    view, stub, project, session_id, _page = weather_view
     stub.set_snapshot(session=session_id)
     assert wait_until(qapp, lambda: view.weather_rows()["temperature"] == "3.5 °C")
     assert len(fetch_calls) == 1
@@ -289,7 +320,8 @@ def test_timer_tick_fetches_when_the_cadence_is_due(
     sample (worker thread -> marshalled main thread)."""
     project, session_id = weather_project
     stub = StubObserveController(queue_controller, project=project)
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=lambda: SETTINGS_LOCATIONS,
@@ -298,17 +330,21 @@ def test_timer_tick_fetches_when_the_cadence_is_due(
         weather_interval_s=0.0,  # every tick is due
         invoke_on_main=invoke_on_main,
     )
+    view = page.weather_panel  # the weather panel under test
     try:
         stub.set_snapshot(session=session_id)
         assert wait_until(qapp, lambda: len(fetch_calls) >= 3, timeout=10.0)
-        assert wait_until(qapp, lambda: len(weather_for_session(project, session_id)) >= 3)
+        assert wait_until(
+            qapp, lambda: len(weather_for_session(project, session_id)) >= 3
+        )
+        assert view.weather_timer().isActive()  # the panel under test is wired
     finally:
-        view.deleteLater()
+        page.deleteLater()
         pump(qapp)
 
 
 def test_log_now_button_forces_a_poll_bypassing_the_cadence(qapp, weather_view, fetch_calls):
-    view, stub, project, session_id = weather_view
+    view, stub, project, session_id, _page = weather_view
     stub.set_snapshot(session=session_id)
     assert wait_until(qapp, lambda: view.weather_rows()["temperature"] == "3.5 °C")
     assert len(fetch_calls) == 1
@@ -321,7 +357,7 @@ def test_log_now_button_forces_a_poll_bypassing_the_cadence(qapp, weather_view, 
 
 
 def test_manual_entry_dialog_logs_a_manual_row(qapp, weather_view, monkeypatch):
-    view, stub, project, session_id = weather_view
+    view, stub, project, session_id, _page = weather_view
     stub.set_snapshot(session=session_id)
     pump(qapp)
     assert view.manual_weather_button().isEnabled()
@@ -375,13 +411,15 @@ def test_offline_fetch_shows_the_error_and_manual_entry_still_works(
     def offline(url, timeout_s):
         raise OSError("no route to host")
 
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=lambda: SETTINGS_LOCATIONS,
         weather_fetcher=offline,
         invoke_on_main=invoke_on_main,
     )
+    view = page.weather_panel  # the weather panel under test
     try:
         stub.set_snapshot(session=session_id)
         assert wait_until(
@@ -402,7 +440,7 @@ def test_offline_fetch_shows_the_error_and_manual_entry_still_works(
         assert record.fields == {"temperature_2m": 2.0}
         assert view.weather_rows()["temperature"] == "2.0 °C"
     finally:
-        view.deleteLater()
+        page.deleteLater()
         pump(qapp)
 
 
@@ -410,7 +448,7 @@ def test_offline_fetch_shows_the_error_and_manual_entry_still_works(
 
 
 def test_session_close_stops_the_timer_and_gates_the_buttons(qapp, weather_view):
-    view, stub, _project, session_id = weather_view
+    view, stub, _project, session_id, _page = weather_view
     stub.set_snapshot(session=session_id)
     assert wait_until(qapp, lambda: view.weather_rows()["temperature"] == "3.5 °C")
     assert view.weather_timer().isActive()
@@ -424,7 +462,7 @@ def test_session_close_stops_the_timer_and_gates_the_buttons(qapp, weather_view)
 def test_worker_thread_fetch_is_marshalled_to_the_main_thread(qapp, weather_view):
     """The fetch ran on a worker thread; the read landed on the main thread
     through the zero-timer invoke_on_main."""
-    view, stub, _project, session_id = weather_view
+    view, stub, _project, session_id, _page = weather_view
     landed: list[int] = []
     fetch_threads: list[int] = []
     original_read = view._on_weather_read
@@ -451,13 +489,15 @@ def test_destroyed_widget_stops_timer_removes_listener_and_guards_callbacks(
     try/except RuntimeError guard in _marshal."""
     project, session_id = weather_project
     stub = StubObserveController(queue_controller, project=project)
-    view = ObserveView(
+    page = StatusView(
+        _stub_connection(stub),
         stub,  # ty: ignore[invalid-argument-type]
         project=project,
         settings=lambda: SETTINGS_LOCATIONS,
         weather_fetcher=fake_fetcher(SAMPLE_PAYLOAD, []),
         invoke_on_main=invoke_on_main,
     )
+    view = page.weather_panel  # the weather panel under test
     stub.set_snapshot(session=session_id)
     assert wait_until(qapp, lambda: view.weather_rows()["temperature"] == "3.5 °C")
     assert view.weather_timer().isActive()

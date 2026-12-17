@@ -43,6 +43,12 @@ headless-testable (see ``tests/test_pyside6_boundary.py``).
 The editor re-renders the list on every queue-changed event (it registers as
 a controller listener), so all edits — from this widget or anywhere else —
 show up.
+
+ui-layout ticket 02: ``read_only=True`` turns the editor into the Status
+page's read-only plan/queue PREVIEW — the entry list (with the estimated
+schedule when one is set via :meth:`set_plan`) renders as label-only rows,
+and the whole add area (name/RA/Dec, parameters, Resolve/Add buttons,
+status line) is hidden; the queue is then edited on the Plan page only.
 """
 
 from __future__ import annotations
@@ -115,12 +121,19 @@ class QueueEditor(QWidget):
     """
 
     def __init__(
-        self, controller: PlanQueueController | None = None, parent: QWidget | None = None
+        self,
+        controller: PlanQueueController | None = None,
+        *,
+        read_only: bool = False,
+        parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._controller = (
             controller if controller is not None else PlanQueueController()
         )
+        #: ui-layout ticket 02: read-only mode (the Status page's plan/queue
+        #: preview) — label-only rows, the add area hidden
+        self._read_only = bool(read_only)
         #: the last successful Resolve of the name field: (name, coord);
         #: cleared at the START of every Resolve click (ticket 06) so Add can
         #: never enqueue the stale target
@@ -158,6 +171,7 @@ class QueueEditor(QWidget):
 
         # --- add area: name / RA / Dec ----------------------------------------
         group = QGroupBox("Add target")
+        self._add_group = group
         form = QFormLayout(group)
         self._name_entry = QLineEdit()
         self._name_entry.setPlaceholderText("catalog, e.g. 'M 42'")
@@ -172,6 +186,7 @@ class QueueEditor(QWidget):
 
         # --- add area: mosaic / exposure / gain -------------------------------
         controls = QGroupBox("Parameters")
+        self._controls_group = controls
         controls_layout = QHBoxLayout(controls)
         self._mosaic_switch = QCheckBox("Mosaic")
         self._mosaic_switch.setToolTip("Mosaic framing on/off")
@@ -208,7 +223,9 @@ class QueueEditor(QWidget):
         layout.addWidget(controls)
 
         # --- add area: Resolve + Add buttons + inline status --------------------
-        buttons = QHBoxLayout()
+        buttons_row = QWidget()
+        self._buttons_row = buttons_row
+        buttons = QHBoxLayout(buttons_row)
         buttons.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._resolve_button = QPushButton("Resolve")
         self._resolve_button.setToolTip("Resolve the name via the catalog")
@@ -217,12 +234,20 @@ class QueueEditor(QWidget):
         self._add_button.clicked.connect(self._on_add_clicked)
         buttons.addWidget(self._resolve_button)
         buttons.addWidget(self._add_button)
-        layout.addLayout(buttons)
+        layout.addWidget(buttons_row)
         self._status_label = QLabel("")
         self._status_label.setWordWrap(True)
         self._status_label.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self._status_label)
         layout.addStretch(1)
+
+        # ui-layout ticket 02: in read-only mode (the Status page's queue
+        # preview) the whole add area is hidden — the list is label-only
+        if self._read_only:
+            self._add_group.setVisible(False)
+            self._controls_group.setVisible(False)
+            self._buttons_row.setVisible(False)
+            self._status_label.setVisible(False)
 
         self._controller.add_listener(self._on_queue_changed)
         self._rebuild()
@@ -248,6 +273,13 @@ class QueueEditor(QWidget):
     def controller(self) -> PlanQueueController:
         """The pure-layer plan-queue controller backing this editor."""
         return self._controller
+
+    @property
+    def read_only(self) -> bool:
+        """Whether this editor is the read-only preview (ui-layout ticket
+        02 — the Status page's plan/queue preview; the add area is hidden
+        and the rows are label-only)."""
+        return self._read_only
 
     @property
     def name_entry(self) -> QLineEdit:
@@ -371,6 +403,12 @@ class QueueEditor(QWidget):
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row_layout.addWidget(label, stretch=1)
         buttons: dict[str, QPushButton] = {}
+        if self._read_only:
+            # ui-layout ticket 02: the read-only queue preview has no
+            # per-row buttons — the queue is edited on the Plan page
+            self._row_buttons.append(buttons)
+            self._row_labels.append(label)
+            return row
         ops = {
             "up": lambda i=index: self._controller.move_up(i),
             "down": lambda i=index: self._controller.move_down(i),

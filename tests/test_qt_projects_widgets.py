@@ -626,13 +626,15 @@ def test_offline_open_reveals_banner_and_gates_scope_actions(qapp, state, tmp_pa
         # the toolbar Connect button is gated with the offline tooltip
         assert not win.connection_panel.button.isEnabled()
         assert win.connection_panel.button.toolTip() == OFFLINE_SCOPE_TOOLTIP
-        # the Observe page's night controls are gated, the preview placeholder
-        # reads the offline label
+        # the Observe page's night controls are gated; ui-layout ticket 02:
+        # the preview placeholder (on the Status page now) reads the offline
+        # label
         observe_page = win.view_page("observe")
         assert not observe_page._start_button.isEnabled()
         assert observe_page._start_button.toolTip() == OFFLINE_SCOPE_TOOLTIP
         assert not observe_page._park_button.isEnabled()
-        assert observe_page._preview_placeholder.text() == OFFLINE_PREVIEW_LABEL
+        status_page = win.view_page("status")
+        assert status_page.preview.preview_placeholder.text() == OFFLINE_PREVIEW_LABEL
         # the Projects page switched to and lists the project as current
         assert win.view_stack.currentWidget() is win.view_page("projects")
         assert page.is_current_row(0)
@@ -651,7 +653,7 @@ def test_offline_open_reveals_banner_and_gates_scope_actions(qapp, state, tmp_pa
         assert win.mode_controller.mode == AppMode.CONNECTED
         assert not win.offline_banner.isVisibleTo(win)
         assert win.connection_panel.button.toolTip() != OFFLINE_SCOPE_TOOLTIP
-        assert observe_page._preview_placeholder.text() == "no preview yet"
+        assert status_page.preview.preview_placeholder.text() == "no preview yet"
         # reopening the offline entry from the menu goes through the offline path
         offline_action = next(
             a for a in win.recent_menu.actions() if a.data() == offline_path
