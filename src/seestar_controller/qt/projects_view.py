@@ -45,23 +45,22 @@ the view also constructs standalone):
   ``subs/<session>/`` / ``stacks/<session>/`` and writing one session per
   timestamp-gap-split night; the source is never modified;
 - a **stored-data browser**: one row per session of the current project —
-  id, open/closed status, per-kind frame counts, and **Stitch mosaic** /
-  **Stack subs** / **Session report** buttons — followed by one row per
-  stored frame (kind, id, jd, exposure, target), all read from the project
-  store via :func:`~seestar_controller.store.list_sessions` /
+  id, open/closed status, per-kind frame counts, and a **Session report**
+  button — followed by one row per stored frame (kind, id, jd, exposure,
+  target), all read from the project store via
+  :func:`~seestar_controller.store.list_sessions` /
   :func:`~seestar_controller.store.list_frames`. The browser works in
   offline mode exactly like in connected mode (no live session needed);
-  the actions run on the main loop through ``invoke_on_main`` (the store
-  connection is main-thread-bound, like every analysis controller's store
-  call) and write their products back into the project
-  (:func:`~seestar_controller.mosaic.stitch_session` →
-  ``mosaics/<session>.fits``,
-  :func:`~seestar_controller.stacking.stack_session_subs` → a new
-  ``kind='stack'`` frame in ``stacks/<session>/``,
-  :func:`~seestar_controller.report.generate_report` →
+  the report action runs on the main loop through ``invoke_on_main`` (the
+  store connection is main-thread-bound, like every analysis controller's
+  store call) and writes its product back into the project
+  (:func:`~seestar_controller.report.generate_report` →
   ``reports/<session>.html``), reporting the outcome (or the error) in the
-  data status label. Each **frame row is a button** — clicking it opens the
-  frame in the shared image viewer
+  data status label. The **stack subs / stitch mosaic** actions moved to
+  the Image ▸ Stacking page (ui-layout ticket 04 —
+  :class:`~seestar_controller.qt.stacking_view.StackingView`). Each
+  **frame row is a button** — clicking it opens the frame in the shared
+  image viewer
   (:meth:`~seestar_controller.enhance.viewer_controller.ViewerController.open_stack`
   — any kind, subs included) on the main loop through ``invoke_on_main``
   and, when the app passes ``show_view``, switches to the Enhance view so
@@ -104,7 +103,6 @@ from PySide6.QtWidgets import (
 )
 
 from seestar_controller.enhance import EnhanceError, ViewerController
-from seestar_controller.mosaic import mosaic_path, stitch_session
 from seestar_controller.native_import import (
     NativeRun,
     import_run,
@@ -112,7 +110,6 @@ from seestar_controller.native_import import (
 )
 from seestar_controller.observing.observe_controller import ObserveController
 from seestar_controller.report import generate_report, report_path
-from seestar_controller.stacking import stack_session_subs
 from seestar_controller.store import KINDS, list_frames, list_sessions, open_project
 from seestar_controller.store.errors import ProjectError
 from seestar_controller.ui.project_controller import ProjectController, ProjectEvent
@@ -428,8 +425,8 @@ class ProjectsView(QWidget):
 
     @property
     def data_status_label(self) -> QLabel:
-        """The status label for the stored-data action buttons (Stitch
-        mosaic / Stack subs / Session report)."""
+        """The status label for the stored-data action button (Session
+        report) and the frame-row opens."""
         return self._data_status_label
 
     def session_count(self) -> int:
@@ -466,25 +463,9 @@ class ProjectsView(QWidget):
         frame in the image viewer)."""
         self.frame_button(index, frame).click()
 
-    def stitch_button(self, index: int) -> QPushButton:
-        """The Stitch mosaic button of the session at ``index``."""
-        return self._session_records[index]["stitch_button"]
-
-    def stack_subs_button(self, index: int) -> QPushButton:
-        """The Stack subs button of the session at ``index``."""
-        return self._session_records[index]["stack_button"]
-
     def report_button(self, index: int) -> QPushButton:
         """The Session report button of the session at ``index``."""
         return self._session_records[index]["report_button"]
-
-    def click_stitch(self, index: int) -> None:
-        """Click the Stitch mosaic button of the session at ``index``."""
-        self.stitch_button(index).click()
-
-    def click_stack_subs(self, index: int) -> None:
-        """Click the Stack subs button of the session at ``index``."""
-        self.stack_subs_button(index).click()
 
     def click_report(self, index: int) -> None:
         """Click the Session report button of the session at ``index``."""
@@ -664,9 +645,8 @@ class ProjectsView(QWidget):
             self._append_session(current, session)
 
     def _append_session(self, project: Any, session: Any) -> None:
-        """Append one session row (id, status, frame counts, Stitch mosaic +
-        Stack subs + Session report buttons) plus one row per stored frame
-        to the browser."""
+        """Append one session row (id, status, frame counts, Session report
+        button) plus one row per stored frame to the browser."""
         frames = list_frames(project, session_id=session.id)
         counts = {kind: 0 for kind in KINDS}
         for frame in frames:
@@ -692,23 +672,9 @@ class ProjectsView(QWidget):
         labels.addWidget(title_label)
         labels.addWidget(subtitle_label)
         box.addLayout(labels, stretch=1)
-        stitch_button = QPushButton("Stitch mosaic")
-        stitch_button.setToolTip(
-            f"Stitch this session's tile stacks into "
-            f"{mosaic_path(project, session.id)} (from the stored frames) "
-            "and open the mosaic in the Enhance view"
-        )
-        stitch_button.clicked.connect(
-            lambda _checked=False, sid=session.id: self._on_data_action("stitch", sid)
-        )
-        stack_button = QPushButton("Stack subs")
-        stack_button.setToolTip(
-            "Median-combine this session's subs into a new stack frame "
-            "(stored under stacks/<session>/, from the stored frames)"
-        )
-        stack_button.clicked.connect(
-            lambda _checked=False, sid=session.id: self._on_data_action("stack_subs", sid)
-        )
+        # ui-layout ticket 04: the Stack subs / Stitch mosaic buttons moved
+        # to the Image ▸ Stacking page — the Projects page keeps the session
+        # report (and the frame browsing below)
         report_button = QPushButton("Session report")
         report_button.setToolTip(
             f"Generate the HTML session report at "
@@ -717,8 +683,6 @@ class ProjectsView(QWidget):
         report_button.clicked.connect(
             lambda _checked=False, sid=session.id: self._on_data_action("report", sid)
         )
-        box.addWidget(stitch_button)
-        box.addWidget(stack_button)
         box.addWidget(report_button)
         item = QListWidgetItem()
         item.setSizeHint(row.sizeHint())
@@ -758,8 +722,6 @@ class ProjectsView(QWidget):
                 "session_id": session.id,
                 "title_label": title_label,
                 "subtitle_label": subtitle_label,
-                "stitch_button": stitch_button,
-                "stack_button": stack_button,
                 "report_button": report_button,
                 "frame_labels": frame_labels,
                 "frame_buttons": frame_buttons,
@@ -1118,8 +1080,9 @@ class ProjectsView(QWidget):
             self._data_status_label.setStyleSheet("color: #9a9996;")
 
     def _on_data_action(self, kind: str, session_id: str) -> None:
-        """Stored-data action button (Stitch mosaic / Stack subs / Session
-        report): run the action on the main loop via the injected
+        """Stored-data action button (Session report — ui-layout ticket 04
+        moved the Stack subs / Stitch mosaic buttons to the Image ▸ Stacking
+        page): run the action on the main loop via the injected
         ``invoke_on_main`` (a zero-timer WITH the ``QApplication`` as context
         object) — the store connection is main-thread-bound, exactly like the
         analysis controllers' store calls — so the action is main-loop safe
@@ -1130,50 +1093,18 @@ class ProjectsView(QWidget):
     def _run_data_action(self, kind: str, session_id: str) -> None:
         """Run one stored-data action on the current project and report the
         outcome in the data status label; writes the product back into the
-        project (``mosaics/<session>.fits`` / a new ``kind='stack'`` frame
-        under ``stacks/<session>/`` / ``reports/<session>.html``). The
-        stitched mosaic is then opened in the Enhance view (it is a
-        file-based product, not a ``frames`` row, so it is opened by path).
-        Never raises — failures are surfaced inline."""
+        project (``reports/<session>.html``). Never raises — failures are
+        surfaced inline."""
         project = self._project_controller.current
         if project is None:
             self._set_data_status("no project open", error=True)
             return
         try:
-            if kind == "stitch":
-                path = stitch_session(project, session_id)
-                self._open_in_viewer(
-                    lambda viewer: viewer.open_path(path),
-                    f"mosaic {path}",
-                    ok_message=(
-                        f"stitched mosaic of {session_id} → {path} · "
-                        "opened in the image viewer"
-                    ),
-                )
-            elif kind == "stack_subs":
-                result = stack_session_subs(project, session_id)
-                message = (
-                    f"stacked {result.n_subs} subs of {session_id} → "
-                    f"stack #{result.frame.id} ({result.frame.path})"
-                )
-                if result.field_rotation_deg is not None:
-                    message += (
-                        f" · field rotation {result.field_rotation_deg:.1f}° over the "
-                        "session"
-                    )
-                    if result.derotated:
-                        message += (
-                            f" — subs derotated before combining "
-                            f"(max {result.max_derotation_deg:.1f}°)"
-                        )
-                if result.rotation_warning is not None:
-                    message += f" · WARNING: {result.rotation_warning}"
-                self._set_data_status(message, error=False)
-            else:
-                path = generate_report(project, session_id)
-                self._set_data_status(
-                    f"session report of {session_id} → {path}", error=False
-                )
+            assert kind == "report"  # only the session report lives here now
+            path = generate_report(project, session_id)
+            self._set_data_status(
+                f"session report of {session_id} → {path}", error=False
+            )
         except Exception as exc:  # noqa: BLE001 - surfaced inline, never raised
             self._set_data_status(f"{kind} of {session_id} failed: {exc}", error=True)
 
@@ -1195,7 +1126,7 @@ class ProjectsView(QWidget):
             lambda viewer: viewer.open_stack(frame_id), f"frame {frame_id}"
         )
 
-    def _open_in_viewer(self, open_entry: Any, subject: str, *, ok_message: str | None = None) -> None:
+    def _open_in_viewer(self, open_entry: Any, subject: str) -> None:
         """Open an entry of the current project in the shared viewer
         controller — ``open_entry(viewer)`` is called after making sure the
         viewer has the current project set — and, when the app passed
@@ -1213,9 +1144,6 @@ class ProjectsView(QWidget):
         except EnhanceError as exc:
             self._set_data_status(f"cannot open {subject}: {exc}", error=True)
             return
-        self._set_data_status(
-            ok_message if ok_message is not None else f"opened {subject} in the image viewer",
-            error=False,
-        )
+        self._set_data_status(f"opened {subject} in the image viewer", error=False)
         if self._show_view is not None:
             self._show_view("enhance")

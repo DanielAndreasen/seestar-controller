@@ -15,7 +15,9 @@ persists), the toast area is fed by the pure NotificationBus through the
 NotificationToasts presenter (severity-based timeouts, main-thread
 marshalling, detach stops), build_view returns placeholders for the
 not-yet-ported views (ui-layout ticket 01: the new stacking/movers ids;
-ticket 02 gave status its real Status page) and raises UnknownViewError
+ticket 02 gave status its real Status page, ticket 04 gave stacking its
+real Image ▸ Stacking page — only movers is still a placeholder) and raises
+UnknownViewError
 for unknown ids, the sidebar renders the
 grouped ui-layout registry with non-selectable Image/Science headers, and
 apply_dark_theme drives Qt's color scheme.
@@ -599,11 +601,13 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
 
     # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
     # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12);
-    # ui-layout ticket 02: status got its real Status page (stacking and
-    # movers are still placeholders until their content tickets land)
+    # ui-layout ticket 02: status got its real Status page, ticket 04:
+    # stacking got its real Image ▸ Stacking page (movers is still a
+    # placeholder until its content ticket lands)
     from seestar_controller.qt.views import (
         PlaceholderView,
         QtProjectsPage,
+        QtStackingPage,
         QtStatusPage,
         build_view,
     )
@@ -611,6 +615,9 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     status_page = build_view("status")
     assert isinstance(status_page, QtStatusPage)
     assert status_page.view_id == "status"
+    stacking_page = build_view("stacking")
+    assert isinstance(stacking_page, QtStackingPage)
+    assert stacking_page.view_id == "stacking"
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
     assert isinstance(build_view("astrometry"), AstrometryPage)
@@ -621,12 +628,11 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     assert page.view_id == "projects"
     from seestar_controller.qt.views import QT_VIEW_IDS
 
-    for view_id in ("stacking", "movers"):
-        placeholder = build_view(view_id)
-        assert isinstance(placeholder, PlaceholderView)
-        assert placeholder.view_id == view_id
+    placeholder = build_view("movers")
+    assert isinstance(placeholder, PlaceholderView)
+    assert placeholder.view_id == "movers"
     for view_id in QT_VIEW_IDS:
-        if view_id in ("stacking", "movers"):
+        if view_id == "movers":
             continue
         assert not isinstance(build_view(view_id), PlaceholderView)
     with pytest.raises(UnknownViewError):

@@ -189,9 +189,11 @@ current project to every shared controller with a ``set_project()`` (so
 ``ViewerController.project`` — and every page following it — is set), the
 window's Projects page (:func:`seestar_controller.qt.views.build_view`
 with ``"projects"``) lists / creates / opens / deletes projects and browses
-the current project's stored sessions & frames (Stitch mosaic / Stack subs
-/ Session report buttons, frame rows opening in the shared viewer, live
-re-render on frame-stored events). The window also owns the shared
+the current project's stored sessions & frames (Session report button,
+frame rows opening in the shared viewer, live re-render on frame-stored
+events; ui-layout ticket 04 moved the Stack subs / Stitch mosaic actions to
+the Image ▸ Stacking page, built with ``"stacking"``). The window also owns
+the shared
 :class:`~seestar_controller.ui.mode.ModeController` (offline vs connected —
 a successful connect or a normal project open switches back to connected;
 the guarded :meth:`SeestarWindow.open_project_offline` switches to offline

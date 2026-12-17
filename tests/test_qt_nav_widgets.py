@@ -12,8 +12,9 @@ What is asserted when they run: the Qt navigation registry
 group headers and keeps the pure-layer view ids stable where a page is
 re-homed (observe -> "Plan", astrometry -> Image "Solve & cross-match",
 enhance -> Image "Enhance"), with new ids only for the genuinely new pages
-(status got its real Status page in ticket 02; stacking/movers are still
-placeholder pages via the view factory); the
+(status got its real Status page in ticket 02, stacking its real Image ▸
+Stacking page in ticket 04; movers is still a placeholder page via the view
+factory); the
 window's sidebar renders one row per view plus one disabled header row per
 group; selecting any entry switches the stacked page and round-trips through
 the pure :class:`~seestar_controller.ui.state.AppState` (the Qt-only
@@ -327,30 +328,38 @@ def test_navigation_registry_is_grouped_with_stable_ids():
     assert qt_view_by_id("astrometry").title == "Solve & cross-match"
 
 
-def test_new_ids_are_placeholders_via_the_view_factory(qapp):
+def test_new_ids_real_pages_and_the_remaining_placeholder(qapp):
     from PySide6.QtWidgets import QLabel
 
-    from seestar_controller.qt.views import PlaceholderView, QtStatusPage, build_view
+    from seestar_controller.qt.views import (
+        PlaceholderView,
+        QtStackingPage,
+        QtStatusPage,
+        build_view,
+    )
 
-    # ui-layout ticket 02: status got its real Status page — stacking and
-    # movers are still placeholders via the view factory
+    # ui-layout ticket 02: status got its real Status page; ui-layout ticket
+    # 04: stacking got its real Image ▸ Stacking page — movers is still a
+    # placeholder via the view factory
     status_page = build_view("status")
     try:
         assert isinstance(status_page, QtStatusPage)
         assert status_page.view_id == "status"
     finally:
         status_page.deleteLater()
-    for view_id, title in (
-        ("stacking", "Stacking"),
-        ("movers", "Astrometry"),
-    ):
-        page = build_view(view_id)
-        try:
-            assert isinstance(page, PlaceholderView)
-            assert page.view_id == view_id
-            assert any(title in lb.text() for lb in page.findChildren(QLabel))
-        finally:
-            page.deleteLater()
+    stacking_page = build_view("stacking")
+    try:
+        assert isinstance(stacking_page, QtStackingPage)
+        assert stacking_page.view_id == "stacking"
+    finally:
+        stacking_page.deleteLater()
+    movers = build_view("movers")
+    try:
+        assert isinstance(movers, PlaceholderView)
+        assert movers.view_id == "movers"
+        assert any("Astrometry" in lb.text() for lb in movers.findChildren(QLabel))
+    finally:
+        movers.deleteLater()
     qapp.processEvents()
 
 
@@ -388,13 +397,31 @@ def test_sidebar_rows_labels_and_group_headers(window):
     assert window.view_stack.count() == len(QT_VIEWS)
     for view in QT_VIEWS:
         assert window.view_page(view.id).property("view_id") == view.id
-    # ui-layout ticket 02: the status page is the real Status page; the
-    # other new pages (stacking, movers) are still placeholders in the stack
-    from seestar_controller.qt.views import PlaceholderView, QtStatusPage
+    # ui-layout ticket 02: the status page is the real Status page; ticket
+    # 04: the stacking page is the real Image ▸ Stacking page — movers is
+    # still a placeholder in the stack
+    from seestar_controller.qt.stacking_view import StackingView
+    from seestar_controller.qt.views import (
+        PlaceholderView,
+        QtStackingPage,
+        QtStatusPage,
+    )
 
     assert isinstance(window.view_page("status"), QtStatusPage)
-    for view_id in ("stacking", "movers"):
-        assert isinstance(window.view_page(view_id), PlaceholderView)
+    assert isinstance(window.view_page("movers"), PlaceholderView)
+    # ui-layout ticket 04: the Stacking page is the real page, wired to the
+    # shared project / observe / viewer controllers
+    stacking_page = window.view_page("stacking")
+    assert isinstance(stacking_page, QtStackingPage)
+    assert isinstance(stacking_page, StackingView)
+    assert stacking_page.view_id == "stacking"
+    assert stacking_page.controller is window.project_controller
+    assert stacking_page.observe_controller is window.observe_controller
+    assert stacking_page.viewer_controller is window.viewer_controller
+    # selecting the sidebar row switches to the page and round-trips the state
+    window.show_view("stacking")
+    assert window.view_stack.currentWidget() is stacking_page
+    assert window.state.current_view_id == "stacking"
     # ui-layout ticket 03: the "Plan" sidebar entry (id "observe") opens the
     # re-homed Observe page — queue editor + night controls + timeline +
     # finding chart + drift plot (asserted in test_qt_shell_widgets /
