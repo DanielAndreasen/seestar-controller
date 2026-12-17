@@ -10,8 +10,11 @@ at module top and is never imported by this module or by the package
 
 What lives here:
 
-- the six views as an ordered list of :class:`View` (id, title) —
-  Observe, Enhance, Photometry, Lightcurve, H-R diagram, Projects — and navigation:
+- the views as an ordered list of :class:`View` (id, title) — the six
+  original views (Observe, Enhance, Photometry, Lightcurve, H-R diagram,
+  Projects — their ids stay stable across the ui-layout navigation
+  redesign, ``.scratch/ui-layout/spec.md``) plus the genuinely new
+  ui-layout pages (Status, Stacking, Movers/Astrometry) — and navigation:
   :meth:`AppState.select_view` validates the id and raises
   :class:`UnknownViewError` on anything else;
 - window geometry (width/height/x/y) with validation;
@@ -142,7 +145,15 @@ class View:
     title: str
 
 
-#: The six views, in sidebar order.
+#: The navigable views. The first six are the original views, in their
+#: historical order — their ids are STABLE across the ui-layout navigation
+#: redesign (``.scratch/ui-layout/spec.md``): the Qt shell re-homes/relabels
+#: them in its grouped registry (observe -> "Plan", astrometry -> Image
+#: "Solve & cross-match", enhance -> Image "Enhance") without touching these
+#: ids. The last three are the genuinely NEW ui-layout pages (new ids only
+#: for new pages): ``status`` (the Status page), ``stacking`` (Image >
+#: Stacking) and ``movers`` (Science > Astrometry, where the Movers overlay
+#: moves to in a later ticket — the id names the page's new home content).
 VIEWS: tuple[View, ...] = (
     View("observe", "Observe"),
     View("enhance", "Enhance"),
@@ -150,6 +161,9 @@ VIEWS: tuple[View, ...] = (
     View("lightcurve", "Lightcurve"),
     View("hr-diagram", "H-R diagram"),
     View("projects", "Projects"),
+    View("status", "Status"),
+    View("stacking", "Stacking"),
+    View("movers", "Astrometry"),
 )
 
 #: The view ids, in sidebar order.
@@ -818,7 +832,7 @@ class AppState:
 
     @property
     def views(self) -> tuple[View, ...]:
-        """The six views, in sidebar order."""
+        """The navigable views (see :data:`VIEWS`)."""
         return VIEWS
 
     @property

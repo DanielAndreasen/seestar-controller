@@ -23,14 +23,22 @@ Window layout (documented choice): a :class:`QMainWindow` with a top
 :class:`QToolBar` (the Qt stand-in for the GTK header bar) holding the
 :class:`~seestar_controller.qt.connection_panel.ConnectionPanel` on the
 left (pyside6-migration ticket 02 — Connect/Disconnect button + status
-label) and a notifications button on the right (opens the user-invoked
-:class:`~seestar_controller.qt.notification_log.NotificationLogDialog`);
+label), then an expanding spacer, then the
+:class:`~seestar_controller.qt.toolbar_strip.ToolbarStrip` (ui-layout
+ticket 01 — the current project name +, when connected, the scope stats:
+temperature, battery/charging) and the notifications + settings buttons on
+the right (the notifications button opens the user-invoked
+:class:`~seestar_controller.qt.notification_log.NotificationLogDialog`,
+the settings button the
+:class:`~seestar_controller.qt.settings_dialog.SettingsDialog`);
 the central widget is a vertical box: a horizontal :class:`QSplitter`
-(sidebar :class:`QListWidget` with one row per
-:data:`~seestar_controller.qt.views.QT_VIEWS` entry — the pure-layer views
-plus the Qt-only astrometry page — + a :class:`QStackedWidget` with
-one page per view) on top and a :class:`ToastArea` at the bottom (ticket 04
-— non-modal notification toasts). Selecting a sidebar row switches the
+(sidebar :class:`QListWidget` rendering the grouped
+:data:`~seestar_controller.qt.views.NAVIGATION` registry — top-level view
+rows plus non-selectable group-header rows for Image / Science — +
+a :class:`QStackedWidget` with one page per
+:data:`~seestar_controller.qt.views.QT_VIEWS` entry) on top and
+a :class:`ToastArea` at the bottom (ticket 04 — non-modal notification
+toasts). Selecting a sidebar row switches the
 stack page and updates the pure-layer
 :class:`~seestar_controller.ui.state.AppState` (single source of truth for
 the current view; Qt-only pages keep the last pure view there).
@@ -206,7 +214,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QCloseEvent, QIcon
+from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -258,7 +266,8 @@ from .connection_panel import ConnectionPanel
 from .notification_log import NotificationLogDialog
 from .settings_dialog import SettingsDialog
 from .toast import NotificationToasts, ToastArea
-from .views import QT_VIEWS, build_view
+from .toolbar_strip import ToolbarStrip
+from .views import NAVIGATION, NavGroup, build_view
 
 logger = logging.getLogger(__name__)
 
@@ -660,8 +669,8 @@ class SeestarWindow(QMainWindow):
         quit_action.triggered.connect(self.close)
         app_menu.addAction(quit_action)
 
-        # --- toolbar: the header-bar stand-in (connection panel left,
-        # notifications button right) -------------------------------------------
+        # --- toolbar: the header-bar stand-in (connection panel left, the
+        # project/scope strip + notifications + settings buttons right) ------
         toolbar = QToolBar("main")
         toolbar.setObjectName("mainToolBar")
         toolbar.setMovable(False)
@@ -672,6 +681,13 @@ class SeestarWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         toolbar.addWidget(spacer)
+        # ui-layout ticket 01: the strip showing the current project name and,
+        # when connected, the scope stats (temperature, battery/charging),
+        # next to the Notifications + Settings buttons
+        self._toolbar_strip = ToolbarStrip(
+            self._connection_controller, self._project_controller
+        )
+        toolbar.addWidget(self._toolbar_strip)
         self._notifications_button = QPushButton("Notifications")
         self._notifications_button.setObjectName("notificationsButton")
         themed = QIcon.fromTheme("view-list-symbolic")
@@ -679,6 +695,13 @@ class SeestarWindow(QMainWindow):
         self._notifications_button.setToolTip("Notifications")
         self._notifications_button.clicked.connect(self.open_notification_log)
         toolbar.addWidget(self._notifications_button)
+        self._settings_button = QPushButton("Settings")
+        self._settings_button.setObjectName("settingsButton")
+        themed = QIcon.fromTheme("emblem-system-symbolic")
+        self._settings_button.setIcon(themed if not themed.isNull() else QIcon())
+        self._settings_button.setToolTip("Settings")
+        self._settings_button.clicked.connect(self.open_settings)
+        toolbar.addWidget(self._settings_button)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
 
         # --- central: sidebar + view stack + toast area ------------------------
@@ -703,42 +726,66 @@ class SeestarWindow(QMainWindow):
         self._sidebar.setMinimumWidth(SIDEBAR_WIDTH)
         self._sidebar.setMaximumWidth(280)
         self._view_stack = QStackedWidget()
-        for view in QT_VIEWS:
-            item = QListWidgetItem(view.title)
-            item.setData(Qt.ItemDataRole.UserRole, view.id)
-            self._sidebar.addItem(item)
-            page = build_view(
-                view.id,
-                queue_controller=self._queue_controller,
-                observe_controller=self._observe_controller,
-                viewer_controller=self._viewer_controller,
-                editor_controller=self._editor_controller,
-                crossmatch_controller=self._crossmatch_controller,
-                solve_controller=self._solve_controller,
-                picker_controller=self._picker_controller,
-                suggest_controller=self._suggest_controller,
-                run_controller=self._run_controller,
-                mover_controller=self._mover_controller,
-                scan_controller=self._scan_controller,
-                lightcurve_controller=self._lightcurve_controller,
-                period_controller=self._period_controller,
-                quality_controller=self._quality_controller,
-                hr_diagram_controller=self._hr_diagram_controller,
-                drift_controller=self._drift_controller,
-                app_state=self._state,
-                on_open_settings=self.open_settings,
-                # ticket 12: the Projects page is driven by the shared project
-                # controller; its stored-data frame rows open frames in the
-                # shared viewer and then switch to the Enhance view
-                project_controller=self._project_controller,
-                show_view=self.show_view,
-                # late binding: the toast presenter is created below, after
-                # the view stack (the solve panel only toasts on user actions)
-                show_toast=lambda title: self._toasts.show_toast(title),
-                invoke_on_main=invoke_on_main,
-            )
-            page.setProperty("view_id", view.id)
-            self._view_stack.addWidget(page)
+        #: view id -> sidebar row (group-header rows carry no view id)
+        self._view_row: dict[str, int] = {}
+        #: view id -> stack index (the view's position among QT_VIEWS)
+        self._stack_index: dict[str, int] = {}
+        # ui-layout ticket 01: the sidebar renders the GROUPED NAVIGATION
+        # registry — top-level view rows plus non-selectable group-header
+        # rows (Image, Science); one stack page per view, in flattened
+        # sidebar order.
+        for node in NAVIGATION:
+            if isinstance(node, NavGroup):
+                header = QListWidgetItem(node.label)
+                header.setFlags(Qt.ItemFlag.NoItemFlags)  # non-selectable header
+                header_font = header.font()
+                header_font.setBold(True)
+                header.setFont(header_font)
+                header.setForeground(QColor("#9a9996"))
+                # no UserRole data: a header row has no view id
+                self._sidebar.addItem(header)
+                entries = node.views
+            else:
+                entries = (node,)
+            for view in entries:
+                row = self._sidebar.count()
+                item = QListWidgetItem(view.title)
+                item.setData(Qt.ItemDataRole.UserRole, view.id)
+                self._sidebar.addItem(item)
+                self._view_row[view.id] = row
+                self._stack_index[view.id] = len(self._stack_index)
+                page = build_view(
+                    view.id,
+                    queue_controller=self._queue_controller,
+                    observe_controller=self._observe_controller,
+                    viewer_controller=self._viewer_controller,
+                    editor_controller=self._editor_controller,
+                    crossmatch_controller=self._crossmatch_controller,
+                    solve_controller=self._solve_controller,
+                    picker_controller=self._picker_controller,
+                    suggest_controller=self._suggest_controller,
+                    run_controller=self._run_controller,
+                    mover_controller=self._mover_controller,
+                    scan_controller=self._scan_controller,
+                    lightcurve_controller=self._lightcurve_controller,
+                    period_controller=self._period_controller,
+                    quality_controller=self._quality_controller,
+                    hr_diagram_controller=self._hr_diagram_controller,
+                    drift_controller=self._drift_controller,
+                    app_state=self._state,
+                    on_open_settings=self.open_settings,
+                    # ticket 12: the Projects page is driven by the shared project
+                    # controller; its stored-data frame rows open frames in the
+                    # shared viewer and then switch to the Enhance view
+                    project_controller=self._project_controller,
+                    show_view=self.show_view,
+                    # late binding: the toast presenter is created below, after
+                    # the view stack (the solve panel only toasts on user actions)
+                    show_toast=lambda title: self._toasts.show_toast(title),
+                    invoke_on_main=invoke_on_main,
+                )
+                page.setProperty("view_id", view.id)
+                self._view_stack.addWidget(page)
         # qa-smoke issue 02: cap the stack's minimum-size contribution (see
         # VIEW_STACK_MIN_WIDTH/HEIGHT above) so the window's minimumSizeHint
         # stays within a normal display instead of the stacked max over all
@@ -778,17 +825,10 @@ class SeestarWindow(QMainWindow):
         # --- navigation: sidebar row -> stack page + pure state -----------------
         self._sidebar.currentRowChanged.connect(self._on_sidebar_changed)
         initial_id = self._state.current_view_id
-        row = max(
-            0,
-            next(
-                (i for i in range(self._sidebar.count())
-                 if self._sidebar.item(i).data(Qt.ItemDataRole.UserRole) == initial_id),
-                0,
-            ),
-        )
+        row = self._view_row.get(initial_id)
+        if row is None:  # not a navigable row (cannot happen for a pure id)
+            row = next(iter(self._view_row.values()))
         self._sidebar.setCurrentRow(row)  # fires _on_sidebar_changed
-        if self._state.current_view_id != initial_id:
-            self._on_sidebar_changed(row)
 
         # --- geometry + theme from the pure state -------------------------------
         geometry = self._state.window_geometry()
@@ -853,6 +893,18 @@ class SeestarWindow(QMainWindow):
     def notifications_button(self) -> QPushButton:
         """The toolbar notifications (log) button."""
         return self._notifications_button
+
+    @property
+    def settings_button(self) -> QPushButton:
+        """The toolbar settings button (opens the settings dialog, like the
+        App > Settings… action)."""
+        return self._settings_button
+
+    @property
+    def toolbar_strip(self) -> ToolbarStrip:
+        """The toolbar strip (ui-layout ticket 01): the current project name
+        +, when connected, the scope stats (temperature, battery/charging)."""
+        return self._toolbar_strip
 
     @property
     def notification_log_dialog(self) -> NotificationLogDialog | None:
@@ -1154,11 +1206,10 @@ class SeestarWindow(QMainWindow):
 
     def show_view(self, view_id: str) -> None:
         """Switch the stack to ``view_id`` (sidebar row + pure state follow)."""
-        for i in range(self._sidebar.count()):
-            if self._sidebar.item(i).data(Qt.ItemDataRole.UserRole) == view_id:
-                self._sidebar.setCurrentRow(i)
-                return
-        raise KeyError(view_id)
+        row = self._view_row.get(view_id)
+        if row is None:
+            raise KeyError(view_id)
+        self._sidebar.setCurrentRow(row)
 
     # -- internals ---------------------------------------------------------------
 
@@ -1167,14 +1218,28 @@ class SeestarWindow(QMainWindow):
         if item is None:
             return
         view_id = item.data(Qt.ItemDataRole.UserRole)
-        self._view_stack.setCurrentIndex(row)
+        if not view_id:
+            # ui-layout ticket 01: a group-header row (Image / Science) —
+            # non-selectable, so it carries no view id; a programmatic
+            # setCurrentRow on a header must not change the page: restore the
+            # current view's row (signals blocked to avoid recursion).
+            current_row = self._view_row.get(self._state.current_view_id)
+            if current_row is not None and current_row != row:
+                self._sidebar.blockSignals(True)
+                self._sidebar.setCurrentRow(current_row)
+                self._sidebar.blockSignals(False)
+            return
+        index = self._stack_index.get(view_id)
+        if index is not None:
+            self._view_stack.setCurrentIndex(index)
         try:
             if self._state.current_view_id != view_id:
                 self._state.select_view(view_id)
         except UnknownViewError:
             # a Qt-only navigation entry (qt.views.EXTRA_VIEWS, e.g. the
-            # astrometry page): not a pure-layer view id, so the pure state
-            # keeps tracking the last pure view
+            # astrometry page, re-homed under Image as "Solve & cross-match"
+            # by ui-layout ticket 01): not a pure-layer view id, so the pure
+            # state keeps tracking the last pure view
             pass
 
     def closeEvent(self, event: QCloseEvent) -> None:

@@ -70,7 +70,8 @@ Documented choices:
   (tests use :meth:`~ConnectionController.wait` to join the worker).
 - The scope state is treated **opaquely** (duck-typed) — the pure layer
   never imports the link's :class:`DeviceState`; :func:`describe_scope_state`
-  formats it for display.
+  formats it for display and :func:`describe_scope_telemetry` formats its
+  telemetry block (temperature, battery/charging) for the toolbar strip.
 """
 
 from __future__ import annotations
@@ -194,6 +195,61 @@ def describe_scope_state(scope_state: Any) -> str:
             return f"mode {mode}"
         return f"mode {mode}, target ra {ra:.2f} h, dec {dec:+.2f}°"
     return f"mode {mode}, no target"
+
+
+#: ``charger_status`` strings (lower-cased) that mean the battery is charging.
+_CHARGING_STATUSES = frozenset({"charging", "full"})
+
+
+def _telemetry_charging(telemetry: Any) -> bool:
+    """Whether a telemetry snapshot reports charging (duck-typed): the
+    ``charge_online`` flag when known, else the ``charger_status`` string."""
+    charge_online = getattr(telemetry, "charge_online", None)
+    if charge_online is not None:
+        return bool(charge_online)
+    status = getattr(telemetry, "charger_status", None)
+    if isinstance(status, str):
+        return status.strip().lower() in _CHARGING_STATUSES
+    return False
+
+
+def describe_scope_telemetry(scope_state: Any) -> str:
+    """Format a scope-state snapshot's physical telemetry for the toolbar
+    strip (duck-typed, pure — no link import): temperature + battery/charging,
+    e.g. ``"12.3 °C · 87% (charging)"``.
+
+    The temperature is the camera (imager) sensor temperature when known,
+    else the SoC temperature. Battery is shown as ``"87%"`` plus
+    ``" (charging)"`` while charging (``charge_online`` / ``charger_status``).
+    Unknown fields are omitted; ``""`` when nothing is known (or
+    ``scope_state``/its ``telemetry`` is None) — the strip then shows the
+    project only.
+    """
+    if scope_state is None:
+        return ""
+    telemetry = getattr(scope_state, "telemetry", None)
+    if telemetry is None:
+        return ""
+    parts: list[str] = []
+    temp = getattr(telemetry, "sensor_temp", None)
+    if temp is None:
+        temp = getattr(telemetry, "soc_temp", None)
+    if temp is not None:
+        try:
+            parts.append(f"{float(temp):.1f} °C")
+        except (TypeError, ValueError):
+            pass
+    battery = getattr(telemetry, "battery_capacity", None)
+    if battery is not None:
+        try:
+            text = f"{float(battery):.0f}%"
+        except (TypeError, ValueError):
+            text = ""
+        if text:
+            if _telemetry_charging(telemetry):
+                text += " (charging)"
+            parts.append(text)
+    return " · ".join(parts)
 
 
 #: Sentinel for "leave the field unchanged" in :meth:`ConnectionController._transition`.

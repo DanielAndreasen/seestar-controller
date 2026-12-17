@@ -39,6 +39,7 @@ from seestar_controller.ui.connection import (
     ConnectionStateError,
     ConnectionStatus,
     describe_scope_state,
+    describe_scope_telemetry,
 )
 from seestar_controller.ui.settings import SettingsController
 from seestar_controller.ui.state import AppState, UIStateError
@@ -585,6 +586,52 @@ def test_describe_scope_state():
     )
 
 
+# --- describe_scope_telemetry (ui-layout ticket 01: the toolbar strip's
+# scope stats — temperature, battery/charging) -----------------------------------
+
+
+def test_describe_scope_telemetry_empty_when_unknown():
+    assert describe_scope_telemetry(None) == ""
+    assert describe_scope_telemetry(FakeScopeState(mode="idle")) == ""  # no telemetry attr
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=None)) == ""
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=SimpleNamespace())) == ""
+
+
+def test_describe_scope_telemetry_temperature_battery_charging():
+    telemetry = SimpleNamespace(
+        sensor_temp=12.34,
+        soc_temp=33.0,
+        battery_capacity=87.4,
+        charger_status="Charging",
+        charge_online=True,
+    )
+    # sensor temperature preferred over the SoC temperature; battery + charging
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=telemetry)) == (
+        "12.3 °C · 87% (charging)"
+    )
+    # without a sensor temp the SoC temp is shown; discharging -> no marker
+    telemetry = SimpleNamespace(
+        soc_temp=33.0, battery_capacity=50.0, charger_status="Discharging", charge_online=False
+    )
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=telemetry)) == "33.0 °C · 50%"
+    # charger_status alone decides charging when charge_online is unknown
+    telemetry = SimpleNamespace(battery_capacity=100.0, charger_status="Full")
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=telemetry)) == "100% (charging)"
+    telemetry = SimpleNamespace(battery_capacity=100.0, charger_status="NotCharging")
+    assert describe_scope_telemetry(SimpleNamespace(telemetry=telemetry)) == "100%"
+    # temperature only / battery only
+    assert describe_scope_telemetry(
+        SimpleNamespace(telemetry=SimpleNamespace(sensor_temp=-2.05))
+    ) == "-2.0 °C"
+    assert describe_scope_telemetry(
+        SimpleNamespace(telemetry=SimpleNamespace(battery_capacity=5.0))
+    ) == "5%"
+    # non-numeric garbage is skipped, not crashed on
+    assert describe_scope_telemetry(
+        SimpleNamespace(telemetry=SimpleNamespace(sensor_temp="hot", battery_capacity="full"))
+    ) == ""
+
+
 # --- public API + module boundary ---------------------------------------------------------------
 
 
@@ -599,6 +646,7 @@ def test_public_api_is_exported_from_package():
         "InvokeOnMain",
         "default_device_factory",
         "describe_scope_state",
+        "describe_scope_telemetry",
         "CONNECTION_LOST_EVENT",
         "RECONNECTING_EVENT",
         "RECONNECTED_EVENT",
@@ -610,6 +658,7 @@ def test_public_api_is_exported_from_package():
     assert ui.ConnectionController is ConnectionController
     assert ui.ConnectionStatus is ConnectionStatus
     assert ui.describe_scope_state is describe_scope_state
+    assert ui.describe_scope_telemetry is describe_scope_telemetry
     assert issubclass(ui.ConnectionStateError, ui.UIStateError)
     assert callable(ui.default_device_factory)
 

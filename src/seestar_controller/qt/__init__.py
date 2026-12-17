@@ -144,11 +144,15 @@ _WIDGET_EXPORTS = {
     "SuggestionsPanel": "suggestions_panel",
     "NotificationToasts": "toast",
     "ToastArea": "toast",
+    "ToolbarStrip": "toolbar_strip",
     "TimelineCanvas": "visibility_view",
     "TrendPlot": "quality_view",
     "VariableScanView": "variable_scan_view",
     "VisibilityView": "visibility_view",
+    "NavGroup": "views",
+    "NAVIGATION": "views",
     "PlaceholderView": "views",
+    "QT_VIEWS": "views",
     "build_view": "views",
 }
 
@@ -163,6 +167,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "NAVIGATION",
+    "QT_VIEWS",
     "AnalysisPlotCanvas",
     "AnnotatedImageView",
     "AstrometryPage",
@@ -183,6 +189,7 @@ __all__ = [
     "LightcurveView",
     "MagPlotCanvas",
     "MoverOverlayView",
+    "NavGroup",
     "NotificationLogDialog",
     "NotificationToasts",
     "ObserveView",
@@ -205,6 +212,7 @@ __all__ = [
     "SuggestionsPanel",
     "TimelineCanvas",
     "ToastArea",
+    "ToolbarStrip",
     "TrendPlot",
     "VariableScanView",
     "VisibilityView",

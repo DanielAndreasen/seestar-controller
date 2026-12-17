@@ -55,6 +55,7 @@ from .connection import (
     InvokeOnMain,
     default_device_factory,
     describe_scope_state,
+    describe_scope_telemetry,
 )
 from .mode import (
     OFFLINE_BANNER_TITLE,
@@ -240,6 +241,7 @@ __all__ = [
     "default_recent_path",
     "default_settings_path",
     "describe_scope_state",
+    "describe_scope_telemetry",
     "flag_settings",
     "load_recent",
     "load_state",
