@@ -395,6 +395,14 @@ def test_sidebar_rows_labels_and_group_headers(window):
     assert isinstance(window.view_page("status"), QtStatusPage)
     for view_id in ("stacking", "movers"):
         assert isinstance(window.view_page(view_id), PlaceholderView)
+    # ui-layout ticket 03: the "Plan" sidebar entry (id "observe") opens the
+    # re-homed Observe page — queue editor + night controls + timeline +
+    # finding chart + drift plot (asserted in test_qt_shell_widgets /
+    # test_qt_finding_chart_widgets)
+    from seestar_controller.qt.views import QtObservePage
+
+    assert isinstance(window.view_page("observe"), QtObservePage)
+    assert window.view_page("observe").view_id == "observe"
 
 
 # --- selection: page switch + round-trip through the pure app state ---------------

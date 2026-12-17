@@ -14,10 +14,16 @@ no GTK, see docs/wiki/assumptions.md):
   clamping — :class:`~.planning.SchedulePlan` / :class:`~.planning.PlannedJob`,
   :func:`~.planning.sunrise_for`), and :mod:`.queue_controller`
   (:class:`~.queue_controller.PlanQueueController`
-  — the app-level shared controller the Observe view drives). These import
+  — the app-level shared controller the Observe view drives), and
+  :mod:`.finding_chart` (ui-layout ticket 03 — the finding-chart core: the
+  field image around a resolved queue target,
+  :func:`~.finding_chart.build_finding_chart` /
+  :func:`~.finding_chart.render_finding_chart_png`, reusing the catalog
+  facade's cone search). These import
   **nothing** from ``gi`` and nothing from the link package —
   stdlib + :mod:`seestar_controller.catalog` only (the astropy visibility
-  import in :mod:`.planning` is lazy), fully unit-testable
+  import in :mod:`.planning` and the matplotlib import in
+  :mod:`.finding_chart` are lazy), fully unit-testable
   headless; a subprocess test enforces the boundary.
 - **Executor layer** — :mod:`.plan_runner` (:class:`~.plan_runner.PlanRunner`
   — the app-orchestrated planning-mode run: per job goto → per-entry
@@ -98,6 +104,26 @@ from .queue import (
 )
 from .queue_controller import PlanQueueController
 
+#: Finding-chart names re-exported lazily from :mod:`.finding_chart`
+#: (importing it pulls in matplotlib — the Agg render; importing this
+#: package alone stays matplotlib-free, like the astropy import in
+#: :mod:`.planning`).
+_FINDING_CHART_EXPORTS = {
+    "DEFAULT_FIELD_RADIUS_DEG": "finding_chart",
+    "DEFAULT_FOV_DEG": "finding_chart",
+    "MAX_FIELD_RADIUS_DEG": "finding_chart",
+    "SCOPE_FOV_DEG": "finding_chart",
+    "FieldStar": "finding_chart",
+    "FindingChartError": "finding_chart",
+    "FindingChartModel": "finding_chart",
+    "StarLookup": "finding_chart",
+    "build_finding_chart": "finding_chart",
+    "default_star_lookup": "finding_chart",
+    "entry_label": "finding_chart",
+    "render_finding_chart_png": "finding_chart",
+    "resolved_targets": "finding_chart",
+}
+
 #: Executor-layer names re-exported lazily from :mod:`.executor`,
 #: :mod:`.observe_controller` and :mod:`.capture` (importing them pulls in the
 #: link + store — only the executor path does; importing this package alone
@@ -167,10 +193,11 @@ _EXECUTOR_EXPORTS = {
 
 
 def __getattr__(name: str):
-    if name in _EXECUTOR_EXPORTS:
+    exports = {**_FINDING_CHART_EXPORTS, **_EXECUTOR_EXPORTS}
+    if name in exports:
         from importlib import import_module
 
-        module = import_module(f".{_EXECUTOR_EXPORTS[name]}", __name__)
+        module = import_module(f".{exports[name]}", __name__)
         return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
@@ -178,9 +205,11 @@ def __getattr__(name: str):
 __all__ = [
     # session capture (lazy, imports link + store + ui.notifications):
     "CAPTURE_SOURCE",
-    # pure layer (queue + queue_controller + planning):
+    # pure layer (queue + queue_controller + planning + finding_chart):
     "DEFAULT_DURATION_S",
     "DEFAULT_EXPOSURE_S",
+    "DEFAULT_FIELD_RADIUS_DEG",
+    "DEFAULT_FOV_DEG",
     "DEFAULT_GAIN",
     "DEFAULT_MOSAIC",
     "DEFAULT_PREVIEW_MAX_FPS",
@@ -216,11 +245,13 @@ __all__ = [
     "LOG_SOURCES",
     "LOG_SOURCE_CAPTURE",
     "LOG_SOURCE_EXECUTOR",
+    "MAX_FIELD_RADIUS_DEG",
     "MOSAIC_MAX_DEG",
     "MOSAIC_MIN_DEG",
     "OBSERVE_SOURCE",
     "PLAN_RUNNER_STATES",
     "QUEUE_EVENT_KINDS",
+    "SCOPE_FOV_DEG",
     "SESSION_LOG_FILE",
     "SLEW_OVERHEAD_S",
     "CaptureFactory",
@@ -230,6 +261,9 @@ __all__ = [
     "ExecutorSnapshot",
     "ExecutorState",
     "ExecutorStateError",
+    "FieldStar",
+    "FindingChartError",
+    "FindingChartModel",
     "FirstSubFrame",
     "FrameStoredEvent",
     "FrameStoredListener",
@@ -263,12 +297,16 @@ __all__ = [
     "SessionCapture",
     "SessionLog",
     "StaleSessionError",
+    "StarLookup",
+    "build_finding_chart",
     "classify_executor_event",
     "default_capture_factory",
     "default_executor_factory",
     "default_name_resolver",
     "default_preview_stream_factory",
+    "default_star_lookup",
     "describe_mosaic",
+    "entry_label",
     "format_clock",
     "format_duration",
     "format_elapsed",
@@ -278,7 +316,9 @@ __all__ = [
     "normalize_mosaic",
     "parse_entry_coords",
     "plan_schedule",
+    "render_finding_chart_png",
     "resolve_names",
+    "resolved_targets",
     "session_log_path",
     "sunrise_for",
 ]

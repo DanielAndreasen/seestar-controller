@@ -66,7 +66,12 @@ with an ``on_open_settings`` hook for the unset-site placeholder, and
 :class:`~seestar_controller.qt.astrometry_view.DriftPlotView` driven by the
 shared pure
 :class:`~seestar_controller.astrometry.controller.DriftController`, both
-passed in via :func:`build_view`). The **Projects** page is ported too (pyside6-migration ticket 12 —
+passed in via :func:`build_view`), plus the **finding-chart panel**
+(ui-layout ticket 03 —
+:class:`~seestar_controller.qt.finding_chart_view.FindingChartView`: a field
+image around the selected resolved queue target for pointing confirmation,
+reusing the existing resolve/catalog path via the injectable ``star_lookup``,
+defaulting to the catalog facade's cached cone search). The **Projects** page is ported too (pyside6-migration ticket 12 —
 :class:`~seestar_controller.qt.projects_view.ProjectsView`: the
 current-project banner + project list + new-project area + the stored-data
 browser, driven by the shared pure
@@ -126,6 +131,7 @@ from seestar_controller.variable_scan import ScanController
 
 from .astrometry_view import AstrometryPage, DriftPlotView
 from .enhance_view import EnhancePage
+from .finding_chart_view import FindingChartView
 from .hr_diagram_view import HrDiagramView
 from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
@@ -270,17 +276,23 @@ class QtStatusPage(StatusView):
 
 
 class QtObservePage(ObserveView):
-    """The Observe page: the ported two-pane Observe view plus its pure-layer
-    view id, so the window can treat every page uniformly — and, pyside6-
-    migration ticket 10, the ported night-timeline view
+    """The Plan page (the re-homed Observe page, ui-layout ticket 03): the
+    ported two-pane Observe view plus its pure-layer view id, so the window
+    can treat every page uniformly — and, pyside6-migration ticket 10, the
+    ported night-timeline view
     (:class:`~seestar_controller.qt.visibility_view.VisibilityView`) and drift
     plot (:class:`~seestar_controller.qt.astrometry_view.DriftPlotView`)
-    below it.
+    below it, plus (ui-layout ticket 03) the finding-chart panel
+    (:class:`~seestar_controller.qt.finding_chart_view.FindingChartView`)
+    between them.
 
     - ``drift_controller`` — the app's shared pure
       :class:`~seestar_controller.astrometry.controller.DriftController`
       (following the shared viewer controller); a fresh one is created when
       omitted, so the page also constructs standalone;
+    - ``star_lookup`` — the finding chart's injectable field-star lookup
+      (default: the catalog facade's cached cone search — the existing
+      resolve/catalog path; tests inject a fake, no network);
     - ``app_state`` — the app's shared
       :class:`~seestar_controller.ui.state.AppState`; the timeline view reads
       the observing site from its live ``settings`` (a default ``AppState()``
@@ -301,6 +313,7 @@ class QtObservePage(ObserveView):
         queue_controller: PlanQueueController | None = None,
         project: Any = None,
         drift_controller: DriftController | None = None,
+        star_lookup: Any = None,
         app_state: AppState | None = None,
         on_open_settings: Any = None,
         invoke_on_main: Any = None,
@@ -310,14 +323,27 @@ class QtObservePage(ObserveView):
             drift_controller if drift_controller is not None else DriftController()
         )
         state = app_state if app_state is not None else AppState()
-        self._visibility_view = VisibilityView(
+        queue = (
             queue_controller
             if queue_controller is not None
-            else observe_controller.queue_controller,
+            else observe_controller.queue_controller
+        )
+        self._visibility_view = VisibilityView(
+            queue,
             settings=lambda: state.settings,
             on_open_settings=on_open_settings,
             invoke_on_main=invoke_on_main,
         )
+        # ui-layout ticket 03: the finding-chart panel — a field image around
+        # the selected resolved queue target, reusing the existing
+        # resolve/catalog path (star_lookup defaults to the catalog facade's
+        # cached cone search)
+        finding_kwargs: dict[str, Any] = {}
+        if star_lookup is not None:
+            finding_kwargs["star_lookup"] = star_lookup
+        if invoke_on_main is not None:
+            finding_kwargs["invoke_on_main"] = invoke_on_main
+        self._finding_chart = FindingChartView(queue, **finding_kwargs)
         self._drift_plot = DriftPlotView(
             self._drift_controller, invoke_on_main=invoke_on_main
         )
@@ -325,7 +351,7 @@ class QtObservePage(ObserveView):
             observe_controller,
             queue_controller=queue_controller,
             project=project,
-            sections=(self._visibility_view, self._drift_plot),
+            sections=(self._visibility_view, self._finding_chart, self._drift_plot),
             invoke_on_main=invoke_on_main,
             # weather-logging ticket 01: the Observe view's weather poll
             # resolves the default location from the live settings
@@ -342,6 +368,12 @@ class QtObservePage(ObserveView):
     def visibility_view(self) -> VisibilityView:
         """The night-timeline section (pyside6-migration ticket 10)."""
         return self._visibility_view
+
+    @property
+    def finding_chart(self) -> FindingChartView:
+        """The finding-chart section (ui-layout ticket 03) — the field image
+        around the selected resolved queue target."""
+        return self._finding_chart
 
     @property
     def drift_controller(self) -> DriftController:
@@ -430,6 +462,7 @@ def build_view(
     quality_controller: QualityController | None = None,
     hr_diagram_controller: HrDiagramController | None = None,
     drift_controller: DriftController | None = None,
+    star_lookup: Any = None,
     on_open_settings: Any = None,
     show_toast: Any = None,
     project: Any = None,
@@ -481,11 +514,15 @@ def build_view(
     standalone; ``show_view`` is forwarded to it too, hr-workflow ticket 01 —
     the page's "Go to Projects" empty-state button); ``drift_controller`` /
     ``app_state`` / ``on_open_settings``
-    are forwarded to the Observe page's ticket-10 sections (the night-timeline
+    are forwarded to the Observe (Plan) page's ticket-10 sections (the night-timeline
     view reads the observing site from ``app_state``'s live settings and
     forwards ``on_open_settings`` to its unset-site Open Settings button; the
     drift plot is driven by ``drift_controller`` — a fresh one is created when
-    omitted, so the page also constructs standalone); ``invoke_on_main`` is
+    omitted, so the page also constructs standalone); ui-layout ticket 03 adds
+    ``star_lookup`` — the Plan page's finding-chart panel's injectable
+    field-star lookup (default: the catalog facade's cached cone search, the
+    existing resolve/catalog path; tests inject a fake, no network);
+    ``invoke_on_main`` is
     bound to the
     controllers and widgets that marshal worker-thread results onto the main
     thread (the app passes its zero-timer
@@ -551,9 +588,18 @@ def build_view(
             invoke_on_main=invoke_on_main,
         )
     if view_id == "observe":
+        # ui-layout ticket 03: the Plan page is the re-homed Observe page —
+        # queue editor + resolve + night controls + session log, with the
+        # visibility timeline, the finding-chart panel (ui-layout ticket
+        # 03's new feature: a field image around a resolved queue target via
+        # the existing resolve/catalog path — ``star_lookup`` is injectable,
+        # defaulting to the catalog facade's cached cone search) and the drift
+        # plot as its sections
         kwargs: dict[str, Any] = {}
         if queue_controller is not None:
             kwargs["queue_controller"] = queue_controller
+        if star_lookup is not None:
+            kwargs["star_lookup"] = star_lookup
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         if observe_controller is None:
