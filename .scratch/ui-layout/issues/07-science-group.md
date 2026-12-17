@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Science header groups the four analysis pages; all switch correctly
 - [ ] Movers overlay lives on the Astrometry page, gone from Photometry

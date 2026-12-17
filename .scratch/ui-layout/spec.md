@@ -1,6 +1,6 @@
 # Spec: ui-layout — top-level navigation redesign
 
-Status: ready-for-agent
+Status: completed — all 7 issues implemented, reviewed (PASS) and merged to master
 
 ## Problem Statement
 
