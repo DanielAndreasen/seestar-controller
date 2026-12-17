@@ -73,10 +73,18 @@ browser, driven by the shared pure
 :class:`~seestar_controller.ui.project_controller.ProjectController` passed
 in via :func:`build_view`).
 
-The Qt shell's navigation entries are :data:`QT_VIEWS` — the pure-layer
-:data:`~seestar_controller.ui.state.VIEWS` plus the Qt-only
-:data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer view id
-yet); :func:`qt_view_by_id` validates against them and raises
+The Qt shell's navigation registry is :data:`NAVIGATION` — a GROUPED
+structure (ui-layout ticket 01): top-level views plus :class:`NavGroup`
+headers (Image, Science), in sidebar order — Status, Projects, Plan, Image ▸
+(Stacking, Solve & cross-match, Enhance), Science ▸ (Photometry, Lightcurve,
+Astrometry, H-R diagram). Existing pure-layer view ids stay stable where a
+page is re-homed (observe -> "Plan", astrometry -> Image "Solve &
+cross-match", enhance -> Image "Enhance"); new ids only for the genuinely
+new pages (status, stacking, movers — placeholder pages until their
+content tickets land). :data:`QT_VIEWS` is :data:`NAVIGATION` flattened
+(group headers excluded — one sidebar row + one stack page per view), with
+the Qt-only :data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer
+view id) among them; :func:`qt_view_by_id` validates against them and raises
 :class:`~seestar_controller.ui.state.UnknownViewError` for anything else.
 
 :func:`build_view` is the factory the app window uses — the Qt counterpart
@@ -85,6 +93,7 @@ of ``seestar_controller.ui.views.build_view``.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -106,7 +115,7 @@ from seestar_controller.photometry.run import RunController
 from seestar_controller.photometry.suggest import SuggestionController
 from seestar_controller.ui.project_controller import ProjectController
 from seestar_controller.ui.state import (
-    VIEWS,
+    VIEW_IDS,
     AppState,
     UnknownViewError,
     View,
@@ -127,23 +136,79 @@ from .visibility_view import VisibilityView
 #: demanding their full natural height.
 PAGE_MIN_CONTENT_HEIGHT = 200
 
-#: Qt-shell navigation entries beyond the pure-layer
-#: :data:`~seestar_controller.ui.state.VIEWS` — pages that have no pure-layer
-#: view id yet (the pure view list is unchanged; these ids are valid for
-#: :func:`build_view` / the window's sidebar but not for
-#: :meth:`~seestar_controller.ui.state.AppState.select_view`, which keeps
-#: tracking the pure views only). pyside6-migration ticket 05: the
-#: standalone astrometry page.
-EXTRA_VIEWS: tuple[View, ...] = (
-    View("astrometry", "Astrometry"),
+@dataclass(frozen=True)
+class NavGroup:
+    """A sidebar group (ui-layout ticket 01): a non-selectable header
+    ``label`` plus its ``views``. The window renders the header as a disabled
+    sidebar row and each view as a selectable row below it."""
+
+    label: str
+    views: tuple[View, ...]
+
+
+#: The Qt shell's GROUPED navigation registry, in sidebar order (ui-layout
+#: ticket 01): top-level views and :class:`NavGroup` headers — Status,
+#: Projects, Plan, Image ▸ (Stacking, Solve & cross-match, Enhance), Science
+#: ▸ (Photometry, Lightcurve, Astrometry, H-R diagram). Existing pure-layer
+#: view ids stay STABLE where a page is re-homed/relabelled — ``observe``
+#: becomes "Plan", ``astrometry`` moves under Image as "Solve & cross-match",
+#: ``enhance`` moves under Image as "Enhance"; new ids only for the
+#: genuinely new pages (``status``, ``stacking``, ``movers`` — placeholder
+#: pages for now, their content lands in later tickets).
+NAVIGATION: tuple[View | NavGroup, ...] = (
+    view_by_id("status"),  # Status (new page)
+    view_by_id("projects"),  # Projects
+    View("observe", "Plan"),  # re-homed/relabeled — the id stays "observe"
+    NavGroup(
+        "Image",
+        (
+            view_by_id("stacking"),  # Stacking (new page)
+            View("astrometry", "Solve & cross-match"),  # re-homed, id stable
+            View("enhance", "Enhance"),  # re-homed under Image, id stable
+        ),
+    ),
+    NavGroup(
+        "Science",
+        (
+            view_by_id("photometry"),
+            view_by_id("lightcurve"),
+            view_by_id("movers"),  # Astrometry (new id; the Movers overlay
+            # moves here in a later ticket)
+            view_by_id("hr-diagram"),
+        ),
+    ),
 )
 
-#: The Qt shell's navigation entries, in sidebar order: the pure-layer views
-#: plus :data:`EXTRA_VIEWS`.
-QT_VIEWS: tuple[View, ...] = VIEWS + EXTRA_VIEWS
+
+def _flatten_navigation(
+    navigation: tuple[View | NavGroup, ...] = NAVIGATION,
+) -> tuple[View, ...]:
+    """Flatten :data:`NAVIGATION` to its views, in sidebar order (group
+    headers excluded) — one sidebar row + one stack page per view."""
+    views: list[View] = []
+    for node in navigation:
+        if isinstance(node, NavGroup):
+            views.extend(node.views)
+        else:
+            views.append(node)
+    return tuple(views)
+
+
+#: The Qt shell's navigation entries, flattened in sidebar order (group
+#: headers excluded).
+QT_VIEWS: tuple[View, ...] = _flatten_navigation()
 
 #: The Qt shell's view ids, in sidebar order.
 QT_VIEW_IDS: tuple[str, ...] = tuple(view.id for view in QT_VIEWS)
+
+#: Qt-shell navigation entries beyond the pure-layer
+#: :data:`~seestar_controller.ui.state.VIEWS` — pages that have no pure-layer
+#: view id (these ids are valid for :func:`build_view` / the window's sidebar
+#: but not for :meth:`~seestar_controller.ui.state.AppState.select_view`,
+#: which keeps tracking the pure views only).
+#: pyside6-migration ticket 05: the standalone astrometry page — re-homed
+#: under Image as "Solve & cross-match" by ui-layout ticket 01.
+EXTRA_VIEWS: tuple[View, ...] = tuple(v for v in QT_VIEWS if v.id not in VIEW_IDS)
 
 
 def qt_view_by_id(view_id: Any) -> View:
@@ -159,20 +224,21 @@ def qt_view_by_id(view_id: Any) -> View:
 
 
 class PlaceholderView(QWidget):
-    """A placeholder page for a view not ported yet: a centered note naming
-    the view (every pure-layer view is ported as of pyside6-migration
-    ticket 12, so only unknown future views hit this)."""
+    """A placeholder page for a view whose content has not landed yet: a
+    centered note naming the view. ui-layout ticket 01: the genuinely new
+    navigation ids (``status``, ``stacking``, ``movers``) are placeholders
+    here until their content tickets (02-07) move the real pages in."""
 
     def __init__(self, view_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._view_id = view_id
         try:
-            title = view_by_id(view_id).title
+            title = qt_view_by_id(view_id).title
         except UnknownViewError:
             title = view_id
         layout = QVBoxLayout(self)
         label = QLabel(
-            f"{title}\n\nThis view is not ported yet."
+            f"{title}\n\nThis page is a placeholder — its content lands in a later ticket."
         )
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         label.setStyleSheet("color: #9a9996;")
@@ -356,7 +422,10 @@ def build_view(
 
     Raises :class:`~seestar_controller.ui.state.UnknownViewError` for an id
     neither in the pure-layer view list nor in :data:`EXTRA_VIEWS` (see
-    :func:`qt_view_by_id`). ``queue_controller`` /
+    :func:`qt_view_by_id`). The genuinely new ui-layout ids (``status``,
+    ``stacking``, ``movers``) build :class:`PlaceholderView` pages — their
+    content lands in later tickets (02-07); no page content moves yet.
+    ``queue_controller`` /
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``

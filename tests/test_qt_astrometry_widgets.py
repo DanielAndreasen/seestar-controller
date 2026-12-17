@@ -16,8 +16,10 @@ What is asserted when they run: the wiring —
 show_toast=..., invoke_on_main=...)`` hands the shared pure solve controller
 to the Astrometry page (standalone construction creates its own following
 its own viewer controller), the page is a Qt-shell navigation entry
-(:data:`seestar_controller.qt.views.QT_VIEWS` — the pure view list plus the
-Qt-only astrometry entry), and an unknown id still raises
+(:data:`seestar_controller.qt.views.QT_VIEWS` — the grouped
+:data:`~seestar_controller.qt.views.NAVIGATION` registry flattened, with
+the Qt-only astrometry entry re-homed under Image as "Solve & cross-match"),
+and an unknown id still raises
 :class:`~seestar_controller.ui.state.UnknownViewError`. Behavior against a
 tmp project with two synthetic stacks: the annotated-image canvas follows
 the stack open in the shared viewer controller and renders it through the
@@ -174,16 +176,22 @@ def test_astrometry_is_a_qt_navigation_entry(qapp):
         QT_VIEWS,
         qt_view_by_id,
     )
-    from seestar_controller.ui.state import VIEWS
+    from seestar_controller.ui.state import VIEW_IDS
 
-    # the pure view list is unchanged; the astrometry page is a Qt-only entry
-    assert [v.id for v in VIEWS] == [
+    # ui-layout ticket 01: the pure view list keeps its stable original ids
+    # (plus the new status/stacking/movers ids); the astrometry page stays a
+    # Qt-only entry, re-homed under the Image group as "Solve & cross-match"
+    assert VIEW_IDS[:6] == (
         "observe", "enhance", "photometry", "lightcurve", "hr-diagram", "projects"
+    )
+    assert VIEW_IDS[6:] == ("status", "stacking", "movers")
+    assert [(v.id, v.title) for v in EXTRA_VIEWS] == [("astrometry", "Solve & cross-match")]
+    assert [v.id for v in QT_VIEWS] == [
+        "status", "projects", "observe", "stacking", "astrometry", "enhance",
+        "photometry", "lightcurve", "movers", "hr-diagram",
     ]
-    assert [(v.id, v.title) for v in EXTRA_VIEWS] == [("astrometry", "Astrometry")]
-    assert [v.id for v in QT_VIEWS] == [v.id for v in VIEWS] + ["astrometry"]
-    assert QT_VIEW_IDS[-1] == "astrometry"
-    assert qt_view_by_id("astrometry").title == "Astrometry"
+    assert "astrometry" in QT_VIEW_IDS
+    assert qt_view_by_id("astrometry").title == "Solve & cross-match"
     with pytest.raises(UnknownViewError):
         qt_view_by_id("no-such-view")
 

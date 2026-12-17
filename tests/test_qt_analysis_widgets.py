@@ -14,8 +14,9 @@ What is asserted when they run: the wiring —
 invoke_on_main=...)`` hands the shared pure analysis controllers to the
 Lightcurve page (standalone construction creates a period controller bound
 to its own lightcurve controller), "lightcurve" is a pure-layer navigation
-entry (:data:`seestar_controller.qt.views.QT_VIEWS` unchanged apart from the
-Qt-only astrometry entry), and an unknown id still raises
+entry (:data:`seestar_controller.qt.views.QT_VIEWS` is the grouped
+:data:`~seestar_controller.qt.views.NAVIGATION` registry flattened, with
+the Qt-only astrometry entry re-homed under Image), and an unknown id still raises
 :class:`~seestar_controller.ui.state.UnknownViewError`. Behavior against a
 tmp project with two synthetic sessions: the mag-vs-JD matplotlib canvas
 (one color per session, legend, excluded points red, inverted mag axis)
@@ -283,14 +284,22 @@ def test_build_view_lightcurve_wires_controllers(qapp):
 
 def test_lightcurve_is_a_pure_layer_navigation_entry(qapp):
     from seestar_controller.qt.views import EXTRA_VIEWS, QT_VIEW_IDS, QT_VIEWS
-    from seestar_controller.ui.state import VIEWS
+    from seestar_controller.ui.state import VIEW_IDS, VIEWS
 
-    # the pure view list is unchanged; "lightcurve" is a pure-layer view id
-    assert [v.id for v in VIEWS] == [
+    # ui-layout ticket 01: the pure view list keeps its STABLE original ids
+    # (plus the new status/stacking/movers ids); "lightcurve" is a pure-layer
+    # view id. The Qt registry is grouped: QT_VIEWS is NAVIGATION flattened
+    # in sidebar order, with astrometry (Qt-only) re-homed under Image.
+    assert VIEW_IDS[:6] == (
         "observe", "enhance", "photometry", "lightcurve", "hr-diagram", "projects"
-    ]
+    )
+    assert VIEW_IDS[6:] == ("status", "stacking", "movers")
+    assert [v.id for v in VIEWS] == list(VIEW_IDS)
     assert [v.id for v in EXTRA_VIEWS] == ["astrometry"]
-    assert [v.id for v in QT_VIEWS] == [v.id for v in VIEWS] + ["astrometry"]
+    assert [v.id for v in QT_VIEWS] == [
+        "status", "projects", "observe", "stacking", "astrometry", "enhance",
+        "photometry", "lightcurve", "movers", "hr-diagram",
+    ]
     assert "lightcurve" in QT_VIEW_IDS
 
 

@@ -14,7 +14,9 @@ the shared pure SettingsController (live validation gates Save, save()
 persists), the toast area is fed by the pure NotificationBus through the
 NotificationToasts presenter (severity-based timeouts, main-thread
 marshalling, detach stops), build_view returns placeholders for the
-not-yet-ported views and raises UnknownViewError for unknown ids, and
+not-yet-ported views (ui-layout ticket 01: the new status/stacking/movers
+ids) and raises UnknownViewError for unknown ids, the sidebar renders the
+grouped ui-layout registry with non-selectable Image/Science headers, and
 apply_dark_theme drives Qt's color scheme.
 """
 
@@ -203,14 +205,29 @@ def window(qt_app):
 
 
 def test_window_has_sidebar_row_and_stack_page_per_view(window):
-    from seestar_controller.qt.views import QT_VIEWS
+    from seestar_controller.qt.views import NAVIGATION, QT_VIEWS, NavGroup
 
-    # one row per Qt-shell navigation entry: the pure-layer views plus the
-    # Qt-only astrometry page (pyside6-migration ticket 05)
-    assert window.sidebar.count() == len(QT_VIEWS)
+    # ui-layout ticket 01: the sidebar renders the grouped NAVIGATION
+    # registry — one row per QT_VIEWS entry plus one non-selectable header
+    # row per NavGroup (Image, Science)
+    group_count = sum(1 for node in NAVIGATION if isinstance(node, NavGroup))
+    assert group_count == 2
+    assert window.sidebar.count() == len(QT_VIEWS) + group_count
+    assert window.view_stack.count() == len(QT_VIEWS)
     for view in QT_VIEWS:
         page = window.view_page(view.id)
         assert page.property("view_id") == view.id
+    # group headers carry no view id and are not selectable
+    from PySide6.QtCore import Qt
+
+    headers = [
+        window.sidebar.item(i)
+        for i in range(window.sidebar.count())
+        if window.sidebar.item(i).data(Qt.ItemDataRole.UserRole) is None
+    ]
+    assert [h.text() for h in headers] == ["Image", "Science"]
+    for header in headers:
+        assert header.flags() == Qt.ItemFlag.NoItemFlags
     # initial selection follows the pure state
     assert window.state.current_view_id == DEFAULT_VIEW_ID
     assert window.view_stack.currentWidget().property("view_id") == DEFAULT_VIEW_ID
@@ -286,15 +303,22 @@ def test_showing_every_sidebar_page_offscreen_smoke(qapp, window):
     stayed green); a segfault here kills the xdist worker, failing the run."""
     from seestar_controller.qt.views import QT_VIEWS
 
-    assert window.sidebar.count() == len(QT_VIEWS)
+    assert window.sidebar.count() > len(QT_VIEWS)  # + the Image/Science headers
     window.show()
     qapp.processEvents()
     assert window.isVisible()
     for row in range(window.sidebar.count()):
+        before = window.view_stack.currentWidget()
         window.sidebar.setCurrentRow(row)  # fires _on_sidebar_changed -> setCurrentIndex
         qapp.processEvents()
         page = window.view_stack.currentWidget()
         view_id = window.sidebar.item(row).data(Qt.ItemDataRole.UserRole)
+        if view_id is None:
+            # a group header (ui-layout ticket 01): non-selectable — the page
+            # is unchanged and the current row is restored off the header
+            assert page is before
+            assert window.sidebar.currentRow() != row
+            continue
         assert page.property("view_id") == view_id
         assert page.isVisible()  # the page really received its showEvent
         qapp.processEvents()
@@ -536,8 +560,9 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     from seestar_controller.qt.photometry_view import PhotometryPage
 
     # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
-    # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12); the
-    # rest are placeholders
+    # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12);
+    # ui-layout ticket 01: the genuinely new page ids (status, stacking,
+    # movers) are placeholders until their content tickets land
     from seestar_controller.qt.views import PlaceholderView, QtProjectsPage, build_view
 
     assert isinstance(build_view("enhance"), EnhancePage)
@@ -548,11 +573,15 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     page = build_view("projects")
     assert isinstance(page, QtProjectsPage)
     assert page.view_id == "projects"
-    # every valid view id is now a real page (ticket 12 ported the last
-    # placeholder, projects); only unknown ids raise
     from seestar_controller.qt.views import QT_VIEW_IDS
 
+    for view_id in ("status", "stacking", "movers"):
+        placeholder = build_view(view_id)
+        assert isinstance(placeholder, PlaceholderView)
+        assert placeholder.view_id == view_id
     for view_id in QT_VIEW_IDS:
+        if view_id in ("status", "stacking", "movers"):
+            continue
         assert not isinstance(build_view(view_id), PlaceholderView)
     with pytest.raises(UnknownViewError):
         build_view("no-such-view")

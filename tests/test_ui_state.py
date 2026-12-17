@@ -90,10 +90,14 @@ def state(settings_file):
 # --- views + navigation ----------------------------------------------------------
 
 
-def test_views_are_the_six_in_sidebar_order():
-    assert VIEW_IDS == (
+def test_views_are_the_nine_in_stable_order():
+    # ui-layout ticket 01: the six ORIGINAL ids stay stable (the Qt shell
+    # relabels/re-homes them in its grouped registry — observe -> "Plan" etc.);
+    # new ids only for the genuinely new pages (status, stacking, movers)
+    assert VIEW_IDS[:6] == (
         "observe", "enhance", "photometry", "lightcurve", "hr-diagram", "projects",
     )
+    assert VIEW_IDS[6:] == ("status", "stacking", "movers")
     assert [v.id for v in VIEWS] == list(VIEW_IDS)
     assert [v.title for v in VIEWS] == [
         "Observe",
@@ -102,9 +106,12 @@ def test_views_are_the_six_in_sidebar_order():
         "Lightcurve",
         "H-R diagram",
         "Projects",
+        "Status",
+        "Stacking",
+        "Astrometry",
     ]
     assert all(isinstance(v, View) for v in VIEWS)
-    assert len({v.id for v in VIEWS}) == 6
+    assert len({v.id for v in VIEWS}) == 9
 
 
 def test_default_view_is_observe(state):
@@ -246,6 +253,17 @@ def test_load_and_save_accept_a_path_override(settings_file, tmp_path):
     fresh.load(other)
     assert fresh.current_view_id == "enhance"
     assert fresh.settings_path == other
+
+
+def test_new_ui_layout_view_ids_round_trip_through_save_load(settings_file):
+    """ui-layout ticket 01: the genuinely new page ids (status, stacking,
+    movers) are valid pure-layer view ids — selectable and persisted."""
+    state = AppState(settings_file)
+    for view_id in ("status", "stacking", "movers"):
+        state.select_view(view_id)
+        assert state.current_view_id == view_id
+        state.save()
+        assert AppState(settings_file).load().current_view_id == view_id
 
 
 # --- atomic write ------------------------------------------------------------------
