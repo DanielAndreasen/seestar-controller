@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Image ▸ Stacking lists the open project's sessions and runs stack subs / stitch
 - [ ] Projects page no longer carries the stack/stitch buttons
