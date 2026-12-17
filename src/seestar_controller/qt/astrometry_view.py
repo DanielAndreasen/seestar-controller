@@ -1,6 +1,8 @@
-"""The standalone Astrometry page — the PySide6 port of the astrometry
-widgets of :mod:`seestar_controller.astrometry.view` (pyside6-migration
-ticket 05).
+"""The Image ▸ "Solve & cross-match" page — the PySide6 port of the
+astrometry widgets of :mod:`seestar_controller.astrometry.view`
+(pyside6-migration ticket 05), combined with the Gaia cross-match overlay by
+ui-layout ticket 05 so stacks AND individual sub-frames can be solved and
+cross-matched from this one page.
 
 This module imports ``PySide6`` at module top (it is a widget module, the
 only place allowed to): it is never imported by the pure layer
@@ -31,19 +33,29 @@ Qt counterparts of the astrometry widgets:
   a render. An info line under the canvas carries the WCS readout (solved
   center RA/Dec, pixel scale, solver, star count, RMS — from the persisted
   ``frame_wcs`` record).
-- :class:`AstrometryPage` — the standalone astrometry page: the solve
-  controls (the ticket-03 :class:`~seestar_controller.qt.enhance_view.SolvePanel`
-  — Solve + Export annotated PNG of the open stack — reused, not
-  re-ported) on top and the :class:`AnnotatedImageView` below, driven by the
-  app's shared pure
-  :class:`~seestar_controller.astrometry.controller.SolveController`
-  (which follows the shared viewer controller's open stack; the app window
-  passes both via :func:`seestar_controller.qt.views.build_view`; fresh
-  ones are created when omitted, so the page also constructs standalone).
+- :class:`AstrometryPage` — the Image ▸ "Solve & cross-match" page
+  (ui-layout ticket 05): the **frame list**
+  (:class:`~seestar_controller.qt.viewer.EntryListWidget` over the shared
+  viewer controller — "Show all frames" lists the subs too, and opening any
+  entry — a stack OR a sub-frame — makes it the solve + cross-match target,
+  since both controllers follow the viewer's open frame) on the left; on the
+  right the solve controls (the ticket-03
+  :class:`~seestar_controller.qt.enhance_view.SolvePanel` — Solve + Export
+  annotated PNG of the open frame — reused, not re-ported) on top, and the
+  :class:`AnnotatedImageView` next to the
+  :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`
+  (moved here from the Enhance page by ui-layout ticket 05 — reused, not
+  duplicated) below it. The page is driven by the app's shared pure
+  :class:`~seestar_controller.astrometry.controller.SolveController` and
+  :class:`~seestar_controller.gaia.overlay.CrossmatchController` (both
+  following the shared viewer controller; the app window passes them via
+  :func:`seestar_controller.qt.views.build_view`; fresh ones are created when
+  omitted, so the page also constructs standalone).
 
 The page is wired as ``build_view("astrometry")`` — a Qt-shell navigation
-entry (:data:`seestar_controller.qt.views.QT_VIEWS`) beyond the pure-layer
-view list, which is unchanged.
+entry (:data:`seestar_controller.qt.views.QT_VIEWS`, re-homed under the Image
+group as "Solve & cross-match" by ui-layout ticket 01) beyond the
+pure-layer view list, which is unchanged.
 
 Also in this module (pyside6-migration ticket 10 — the drift plot deferred
 from ticket 05):
@@ -88,6 +100,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -107,10 +120,15 @@ from seestar_controller.astrometry.plot import (
     DEFAULT_WIDTH_PX as DRIFT_WIDTH_PX,
 )
 from seestar_controller.astrometry.wcs import header_pixel_scale_arcsec
-from seestar_controller.enhance.viewer_controller import ViewerController
+from seestar_controller.enhance.viewer_controller import (
+    ViewerController,
+    ViewerSnapshot,
+)
+from seestar_controller.gaia.overlay import CrossmatchController
 
 from .enhance_view import ShowToast, SolvePanel
-from .viewer import ImageCanvas, invoke_on_main
+from .gaia_overlay_view import CrossmatchOverlayView
+from .viewer import EntryListWidget, ImageCanvas, invoke_on_main
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +295,7 @@ class AnnotatedImageView(QWidget):
                 self._show_placeholder("no project — open one in the Projects view")
             else:
                 self._show_placeholder(
-                    "no stack open — open a stack in the Enhance viewer"
+                    "no frame open — select a frame in the list"
                 )
             self._set_status("", error=False)
             return
@@ -434,20 +452,31 @@ class AnnotatedImageView(QWidget):
 
 
 class AstrometryPage(QWidget):
-    """The standalone astrometry page: the solve controls (the ticket-03
+    """The Image ▸ "Solve & cross-match" page (ui-layout ticket 05): the
+    **frame list** on the left (the
+    :class:`~seestar_controller.qt.viewer.EntryListWidget` over the shared
+    viewer controller — "Show all frames" also lists the sub-frames, and
+    opening any entry, a stack OR a sub, makes it the solve + cross-match
+    target, since both controllers follow the viewer's open frame), and on the
+    right the solve controls (the ticket-03
     :class:`~seestar_controller.qt.enhance_view.SolvePanel` — Solve + Export
-    annotated PNG of the open stack, reporting outcomes through
-    ``show_toast``) on top, and the :class:`AnnotatedImageView` (the
-    annotated image with the WCS overlay) below.
+    annotated PNG of the open frame, reporting outcomes through
+    ``show_toast``) on top, with the :class:`AnnotatedImageView` (the
+    annotated image with the WCS overlay) and the
+    :class:`~seestar_controller.qt.gaia_overlay_view.CrossmatchOverlayView`
+    (the Gaia cross-match overlay, moved here from the Enhance page) side by
+    side below.
 
     ``solve_controller`` is the app's shared
-    :class:`~seestar_controller.astrometry.controller.SolveController`
-    (following the shared viewer controller's open stack) and
+    :class:`~seestar_controller.astrometry.controller.SolveController` and
+    ``crossmatch_controller`` the shared
+    :class:`~seestar_controller.gaia.overlay.CrossmatchController` (both
+    following the shared viewer controller's open frame) and
     ``viewer_controller`` the shared
     :class:`~seestar_controller.enhance.viewer_controller.ViewerController`
-    — the app window passes both via
+    — the app window passes all three via
     :func:`seestar_controller.qt.views.build_view`; when omitted, the page
-    creates its own solve controller following its own viewer controller,
+    creates its own controllers following its own viewer controller,
     so it also constructs standalone. ``invoke_on_main`` marshals
     worker-thread results onto the Qt main thread (default:
     :func:`seestar_controller.qt.viewer.invoke_on_main` — a zero-timer WITH
@@ -462,6 +491,7 @@ class AstrometryPage(QWidget):
         self,
         solve_controller: SolveController | None = None,
         viewer_controller: ViewerController | None = None,
+        crossmatch_controller: CrossmatchController | None = None,
         *,
         show_toast: ShowToast | None = None,
         invoke_on_main: Callable[[Callable[[], None]], Any] | None = None,
@@ -481,22 +511,70 @@ class AstrometryPage(QWidget):
                 invoke_on_main=invoke_on_main,
             )
         )
+        self._crossmatch_controller = (
+            crossmatch_controller
+            if crossmatch_controller is not None
+            else CrossmatchController(
+                viewer_controller=self._viewer_controller,
+                invoke_on_main=invoke_on_main,
+            )
+        )
         self._invoke_on_main = invoke_on_main or _qt_invoke_on_main
+        self._main_thread_id = threading.get_ident()
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        # left: the frame list (stacks + mosaics; subs/enhanced behind the
+        # "Show all frames" toggle) — selecting a row opens the frame in the
+        # shared viewer controller, which drives BOTH the solve and the
+        # cross-match controllers below
+        self._entries = EntryListWidget(self._viewer_controller)
+
+        # right: solve panel on top, the WCS-annotated canvas next to the
+        # Gaia cross-match overlay below
         self._solve_panel = SolvePanel(
             self._solve_controller,
             show_toast=show_toast,
             invoke_on_main=self._invoke_on_main,
         )
-        layout.addWidget(self._solve_panel)
         self._annotated_view = AnnotatedImageView(
             self._solve_controller,
             invoke_on_main=self._invoke_on_main,
         )
-        layout.addWidget(self._annotated_view, stretch=1)
+        self._crossmatch_overlay = CrossmatchOverlayView(
+            self._crossmatch_controller,
+            invoke_on_main=self._invoke_on_main,
+        )
+        canvases = QSplitter(Qt.Orientation.Horizontal)
+        canvases.addWidget(self._annotated_view)
+        canvases.addWidget(self._crossmatch_overlay)
+        canvases.setStretchFactor(0, 1)
+        canvases.setStretchFactor(1, 1)
+        canvases.setSizes([520, 520])
+        right = QWidget()
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+        right_layout.addWidget(self._solve_panel)
+        right_layout.addWidget(canvases, stretch=1)
+        self._canvas_splitter = canvases
+
+        layout = QSplitter(Qt.Orientation.Horizontal)
+        layout.addWidget(self._entries)
+        layout.addWidget(right)
+        layout.setStretchFactor(0, 0)
+        layout.setStretchFactor(1, 1)
+        layout.setSizes([300, 1000])
+        self._splitter = layout
+        page_layout = QVBoxLayout(self)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.addWidget(layout)
+
+        # the frame list is driven by the viewer controller's snapshots (the
+        # same pattern as the Enhance editor's entry list)
+        self._viewer_controller.add_listener(self._on_viewer_snapshot)
+        # NB: connected through a lambda — a directly connected bound method
+        # of the dying object is severed before `destroyed` is emitted
+        self.destroyed.connect(lambda *_a: self._on_destroyed())
+        self._render_entries(self._viewer_controller.snapshot)
 
     # -- public helpers (also used by the widget tests) ------------------------------
 
@@ -511,6 +589,21 @@ class AstrometryPage(QWidget):
         return self._viewer_controller
 
     @property
+    def crossmatch_controller(self) -> CrossmatchController:
+        """The shared pure-layer cross-match controller driving the overlay."""
+        return self._crossmatch_controller
+
+    @property
+    def entries(self) -> EntryListWidget:
+        """The frame list (stacks + mosaics; subs behind "Show all frames")."""
+        return self._entries
+
+    @property
+    def frame_list(self) -> EntryListWidget:
+        """Alias of :attr:`entries`."""
+        return self._entries
+
+    @property
     def solve_panel(self) -> SolvePanel:
         """The solve controls (Solve + Export annotated PNG)."""
         return self._solve_panel
@@ -519,6 +612,44 @@ class AstrometryPage(QWidget):
     def annotated_view(self) -> AnnotatedImageView:
         """The annotated-image canvas with the WCS overlay."""
         return self._annotated_view
+
+    @property
+    def crossmatch_overlay(self) -> CrossmatchOverlayView:
+        """The Gaia cross-match overlay panel (moved here from the Enhance
+        page by ui-layout ticket 05)."""
+        return self._crossmatch_overlay
+
+    # -- viewer listener (drives the frame list) --------------------------------------
+
+    def _marshal(self, fn: Callable[[], None]) -> None:
+        """Queue ``fn`` on the main thread through the injected
+        ``invoke_on_main`` — skipped when the widget was destroyed meanwhile
+        (a queued zero-timer callback can outlive the widget)."""
+        def run() -> None:
+            try:
+                fn()
+            except RuntimeError:
+                logger.debug("astrometry page callback on a destroyed widget")
+
+        self._invoke_on_main(run)
+
+    def _on_viewer_snapshot(self, snapshot: ViewerSnapshot) -> None:
+        """Viewer listener: re-render the frame list on the main thread
+        (notifications may come from a worker thread, so marshal through the
+        injected ``invoke_on_main``; on the main thread render directly)."""
+        if threading.get_ident() == self._main_thread_id:
+            self._render_entries(snapshot)
+        else:
+            self._marshal(lambda: self._render_entries(snapshot))
+
+    def _on_destroyed(self, *_args: Any) -> None:
+        """Teardown: stop observing the viewer controller."""
+        self._viewer_controller.remove_listener(self._on_viewer_snapshot)
+
+    def _render_entries(self, snapshot: ViewerSnapshot) -> None:
+        """Render a viewer snapshot into the frame list (rows, show-all
+        toggle, current selection)."""
+        self._entries.render_snapshot(snapshot)
 
 
 #: Dark plot background (matching the ticket-04/06/09/10 plot panels).

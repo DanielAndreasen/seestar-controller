@@ -28,16 +28,23 @@ controller (sliders re-sync, sensitivity follows can_undo/can_redo). Ticket
 04 adds the persistence buttons: Save enhanced / Save preset store into the
 project (enhanced frame / preset row, reflected in the info label), and the
 Export PNG / JPEG path (``_do_export`` — what the ``QFileDialog`` callback
-marshals into via the controller's ``invoke_on_main``) writes the files. The
-astrometry solve panel wiring: the panel follows the shared viewer
-controller's open stack (Solve/Export sensitivity + stack label), and a
-solve runs on a worker thread with the completion marshalled onto the Qt main
-thread through ``QTimer.singleShot(0, QApplication.instance(), cb)`` — the
-worker-thread regression test asserts the callback lands on the main thread.
+marshals into via the controller's ``invoke_on_main``) writes the files.
+ui-layout ticket 05: the Enhance page is the viewer + editor ONLY — the
+astrometry solve panel and the cross-match overlay moved to the Image ▸
+"Solve & cross-match" page (see tests/test_qt_astrometry_widgets.py /
+tests/test_qt_gaia_overlay_widgets.py); the :class:`SolvePanel` widget
+itself still lives in :mod:`seestar_controller.qt.enhance_view` (reused, not
+re-ported, by that page), and its wiring is asserted below: the panel follows
+the shared viewer controller's open stack (Solve/Export sensitivity + stack
+label), and a solve runs on a worker thread with the completion marshalled
+onto the Qt main thread through
+``QTimer.singleShot(0, QApplication.instance(), cb)`` — the worker-thread
+regression test asserts the callback lands on the main thread.
 The wiring: ``build_view("enhance", viewer_controller=..., ...)`` hands the
-shared controllers to the Enhance page, and the app owns one shared
-ViewerController / EditorController / CrossmatchController / SolveController
-which the window passes down.
+shared viewer / editor controllers to the Enhance page, and the app owns one
+shared ViewerController / EditorController / CrossmatchController /
+SolveController which the window passes down (the latter two to the
+Solve & cross-match page).
 """
 
 import io
@@ -192,31 +199,24 @@ def test_build_view_enhance_wires_controllers(qapp):
 
     vc = ViewerController()
     ec = EditorController(vc)
-    from seestar_controller.astrometry import SolveController
-    from seestar_controller.gaia import CrossmatchController
-
-    sc = SolveController(viewer_controller=vc)
-    cm = CrossmatchController(viewer_controller=vc)
-    toasts: list[str] = []
     page = build_view(
         "enhance",
         viewer_controller=vc,
         editor_controller=ec,
-        crossmatch_controller=cm,
-        solve_controller=sc,
-        show_toast=toasts.append,
     )
     assert isinstance(page, EnhancePage)
     assert page.view_id == "enhance"
     assert page.viewer_controller is vc
     assert page.editor_controller is ec
-    assert page.crossmatch_controller is cm
-    assert page.solve_controller is sc
     assert page.editor_widget.controller is ec
     assert page.editor_widget.viewer_controller is vc
-    assert page.solve_panel.controller is sc
-    # pyside6-migration ticket 08: the cross-match overlay panel
-    assert page.crossmatch_overlay.controller is cm
+    # ui-layout ticket 05: the Enhance page is the viewer + editor only —
+    # the solve panel and the cross-match overlay live on the Image ▸
+    # "Solve & cross-match" page now
+    assert not hasattr(page, "solve_panel")
+    assert not hasattr(page, "crossmatch_overlay")
+    assert not hasattr(page, "solve_controller")
+    assert not hasattr(page, "crossmatch_controller")
     # standalone: no controllers passed -> the page creates its own
     standalone = build_view("enhance")
     assert isinstance(standalone, EnhancePage)
@@ -225,7 +225,6 @@ def test_build_view_enhance_wires_controllers(qapp):
     assert (
         standalone.editor_controller.viewer_controller is standalone.viewer_controller
     )
-    assert standalone.solve_controller.viewer_controller is standalone.viewer_controller
 
 
 # --- ImageViewer: list + preview -------------------------------------------------
@@ -997,14 +996,20 @@ def test_window_passes_shared_controllers_to_the_enhance_page(qapp, tmp_path):
         assert isinstance(page, EnhancePage)
         assert page.viewer_controller is viewer_controller
         assert page.editor_controller is editor_controller
-        assert page.crossmatch_controller is crossmatch_controller
-        assert page.solve_controller is solve_controller
         assert page.editor_widget.controller is editor_controller
         assert page.editor_widget.viewer_controller is viewer_controller
-        assert page.solve_panel.controller is solve_controller
-        # pyside6-migration ticket 08: the cross-match overlay panel of the
-        # Enhance page is wired to the shared cross-match controller
-        assert page.crossmatch_overlay.controller is crossmatch_controller
+        # ui-layout ticket 05: the Enhance page is the viewer + editor only;
+        # the shared solve + cross-match controllers are wired to the Image ▸
+        # "Solve & cross-match" page instead
+        from seestar_controller.qt.astrometry_view import AstrometryPage
+
+        solve_page = window.view_page("astrometry")
+        assert isinstance(solve_page, AstrometryPage)
+        assert solve_page.solve_controller is solve_controller
+        assert solve_page.crossmatch_controller is crossmatch_controller
+        assert solve_page.viewer_controller is viewer_controller
+        assert solve_page.solve_panel.controller is solve_controller
+        assert solve_page.crossmatch_overlay.controller is crossmatch_controller
         assert window.mover_controller is mover_controller
         assert window.scan_controller is scan_controller
     finally:

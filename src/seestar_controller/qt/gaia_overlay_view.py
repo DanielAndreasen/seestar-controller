@@ -26,9 +26,10 @@ The view is a thin observer over the UNCHANGED pure
 :class:`~seestar_controller.gaia.overlay.CrossmatchController` (the app owns
 one shared instance, following the shared viewer controller; the window
 passes it down via :func:`seestar_controller.qt.views.build_view` to the
-Enhance page, which embeds this panel below the editor — the cross-match
-panel of the image viewer, deferred from ticket 03 and ported here in
-ticket 08). It re-renders on every frozen
+Image ▸ "Solve & cross-match" page, which embeds this panel next to the
+annotated WCS canvas — the cross-match panel of the image viewer, deferred
+from ticket 03, ported in ticket 08, re-homed here from the Enhance page by
+ui-layout ticket 05). It re-renders on every frozen
 :class:`~seestar_controller.gaia.overlay.CrossmatchSnapshot`; listener
 notifications that arrive from a worker thread are marshalled onto the Qt
 main thread through the injected ``invoke_on_main`` — a zero-timer WITH the

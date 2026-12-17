@@ -93,10 +93,12 @@ it (its ``invoke_on_main`` is :func:`invoke_on_main`, so worker-thread render
 results land on the Qt main thread), a shared
 :class:`~seestar_controller.gaia.overlay.CrossmatchController` and a shared
 :class:`~seestar_controller.astrometry.controller.SolveController` following
-the viewer controller. The window passes all four to the Enhance page, whose
-editor (frame list + sliders | before/after preview + persistence buttons)
-and solve panel render their snapshots; the page reports solve/export
-outcomes through ``show_toast`` (the window's toast presenter).
+the viewer controller. The window passes the viewer + editor controllers to
+the Enhance page, whose editor (frame list + sliders | before/after preview +
+persistence buttons) renders their snapshots; ui-layout ticket 05 moved the
+solve panel and the cross-match overlay to the Image ▸ "Solve & cross-match"
+page, which gets the solve + crossmatch controllers (and reports solve/export
+outcomes through ``show_toast``, the window's toast presenter).
 
 Photometry (pyside6-migration ticket 04): the application owns a shared
 :class:`~seestar_controller.photometry.picking.PickController` following the
@@ -110,15 +112,19 @@ worker-thread run store calls and notifications land on the Qt main
 thread). The window passes all four to the Photometry page, whose star
 picker + suggestions panel + results panel render their snapshots.
 
-Astrometry (pyside6-migration ticket 05): the **Astrometry** page
-(``build_view("astrometry")`` — a Qt-shell navigation entry beyond the
-pure-layer view list) reuses the shared
-:class:`~seestar_controller.astrometry.controller.SolveController` (which
-follows the shared viewer controller, marshalling worker-thread results via
-:func:`invoke_on_main`): its solve controls (the ticket-03 solve panel) and
-its annotated-image canvas with the WCS overlay (rendered through the
-controller's public annotated-export on a worker thread) both follow the
-stack open in the shared viewer.
+Solve & cross-match (pyside6-migration ticket 05, re-homed under Image as
+"Solve & cross-match" by ui-layout ticket 01, combined by ui-layout ticket
+05): the page (``build_view("astrometry")`` — a Qt-shell navigation entry
+beyond the pure-layer view list) reuses the shared
+:class:`~seestar_controller.astrometry.controller.SolveController` and the
+shared :class:`~seestar_controller.gaia.overlay.CrossmatchController` (both
+following the shared viewer controller, marshalling worker-thread results
+via :func:`invoke_on_main`): its frame list (stacks and subs), solve controls
+(the ticket-03 solve panel), annotated-image canvas with the WCS overlay
+(rendered through the controller's public annotated-export on a worker
+thread), and the Gaia cross-match overlay all follow the frame open in the
+shared viewer — so stacks AND individual sub-frames can be solved and
+cross-matched from this one page.
 
 Analysis views (pyside6-migration ticket 06): the **Lightcurve** page
 (``build_view("lightcurve")``) is driven by the shared
@@ -950,7 +956,8 @@ class SeestarWindow(QMainWindow):
 
     @property
     def solve_controller(self) -> SolveController:
-        """The shared solve controller (drives the Enhance page's solve panel)."""
+        """The shared solve controller (drives the Solve & cross-match page's
+        solve panel)."""
         return self._solve_controller
 
     @property
