@@ -236,6 +236,7 @@ def test_window_has_sidebar_row_and_stack_page_per_view(window):
 
 def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, window):
     from seestar_controller.qt.astrometry_view import DriftPlotView
+    from seestar_controller.qt.finding_chart_view import FindingChartView
     from seestar_controller.qt.observe_view import ObserveView
     from seestar_controller.qt.visibility_view import VisibilityView
 
@@ -251,6 +252,11 @@ def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, win
     assert isinstance(page.visibility_view, VisibilityView)
     assert page.visibility_view.queue_controller is qt_app.queue_controller
     assert page.visibility_view.on_open_settings == window.open_settings
+    # ui-layout ticket 03: the Plan page also carries the finding-chart
+    # panel (fed by the shared queue controller; the star lookup defaults to
+    # the catalog facade's cone search)
+    assert isinstance(page.finding_chart, FindingChartView)
+    assert page.finding_chart.queue_controller is qt_app.queue_controller
     assert isinstance(page.drift_plot, DriftPlotView)
     assert page.drift_controller is qt_app.drift_controller
     assert page.drift_plot.controller is qt_app.drift_controller
@@ -264,7 +270,7 @@ def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, win
     assert not hasattr(page, "lp_filter_switch")
     assert not hasattr(page, "preview_stack")
     assert page.plan_group is not None
-    assert page.sections == (page.visibility_view, page.drift_plot)
+    assert page.sections == (page.visibility_view, page.finding_chart, page.drift_plot)
 
 
 def test_status_page_carries_the_moved_widgets_and_the_toast_hook(qt_app, window):

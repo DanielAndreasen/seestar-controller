@@ -71,7 +71,9 @@ from seestar_controller.observing import (
 OBSERVING_PACKAGE_DIR = Path(observing.__file__).resolve().parent
 
 #: The pure observing modules — no ``gi`` import allowed (subprocess-enforced).
-PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller", "planning")
+#: ``finding_chart`` (ui-layout ticket 03) is pure too; its matplotlib import
+#: is lazy at the package level (only the module itself imports matplotlib).
+PURE_OBSERVING_MODULES = ("__init__", "queue", "queue_controller", "planning", "finding_chart")
 
 #: The executor-layer observing modules — no ``gi`` allowed, but they DO import
 #: the link + store (that is the point of the executor); exported lazily.

@@ -17,8 +17,8 @@ tests/test_astrometry_view.py).
 What is asserted when they run: the Qt lazy exports
 (``seestar_controller.qt.VisibilityView`` / ``.TimelineCanvas`` /
 ``.DriftPlotView`` / ``.DriftCanvas``) and the ``build_view("observe")``
-wiring (the page carries the timeline + drift sections, driven by the shared
-queue / drift controllers); the
+wiring (the page carries the timeline + finding-chart + drift sections,
+driven by the shared queue / drift controllers); the
 :class:`~seestar_controller.qt.visibility_view.VisibilityView` behavior —
 the pure ``render_timeline_png`` PNG on the matplotlib
 :class:`~matplotlib.backends.backend_qtagg.FigureCanvasQTAgg` canvas
@@ -130,18 +130,26 @@ def test_build_view_observe_carries_timeline_and_drift_sections(qapp, tmp_path):
     """``build_view("observe")`` (the app window's factory) wires the ported
     night-timeline view (shared queue controller + the app state's live
     settings + the on_open_settings hook) and the drift plot (shared drift
-    controller) as the page's sections."""
+    controller) as the page's sections — plus, ui-layout ticket 03, the
+    finding-chart panel between them (shared queue controller, injected
+    star lookup)."""
+    from seestar_controller.qt.finding_chart_view import FindingChartView
     from seestar_controller.qt.views import QtObservePage, build_view
 
     qc = _controller()
     dc = DriftController(invoke_on_main=invoke_on_main)
     state = AppState(tmp_path / "settings.json")
     calls: list[str] = []
+
+    def star_lookup(coord, radius_deg):
+        return []
+
     page = build_view(
         "observe",
         queue_controller=qc,
         drift_controller=dc,
         app_state=state,
+        star_lookup=star_lookup,
         on_open_settings=lambda: calls.append("open"),
         invoke_on_main=invoke_on_main,
     )
@@ -153,9 +161,12 @@ def test_build_view_observe_carries_timeline_and_drift_sections(qapp, tmp_path):
         assert page.visibility_view.on_open_settings is not None
         page.visibility_view.on_open_settings()
         assert calls == ["open"]
+        assert isinstance(page.finding_chart, FindingChartView)
+        assert page.finding_chart.queue_controller is qc
+        assert page.finding_chart.star_lookup is star_lookup
         assert page.drift_controller is dc
         assert page.drift_plot.controller is dc
-        assert page.sections == (page.visibility_view, page.drift_plot)
+        assert page.sections == (page.visibility_view, page.finding_chart, page.drift_plot)
     finally:
         page.deleteLater()
         pump(qapp)
