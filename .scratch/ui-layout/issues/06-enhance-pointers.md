@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip; 04 Image ▸ Stacking (the pointer target must exist)
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Clicking a stored frame opens Image ▸ Enhance
 - [ ] H-R empty states point at Image ▸ Stacking
