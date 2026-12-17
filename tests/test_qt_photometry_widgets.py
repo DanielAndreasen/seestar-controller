@@ -16,7 +16,8 @@ suggest_controller=..., run_controller=...)`` hands the shared controllers to
 the Photometry page (standalone construction creates its own), and the window
 passes the app's shared photometry controllers down to the page; the page has
 one workflow tab per ``PHOTOMETRY_TABS`` ("Pick stars" / "Run photometry" /
-"Variables" / "Movers" — the last two ported by pyside6-migration ticket 08)
+"Variables" — the Variables tab ported by pyside6-migration ticket 08; the
+Movers tab moved to the Science ▸ Astrometry page in ui-layout ticket 07)
 and ``select_tab`` switches them. The
 :class:`~seestar_controller.qt.star_picker.StarPickerView` — opening a stack
 shows the preview on the :class:`~seestar_controller.qt.star_picker.PickCanvas`,
@@ -290,33 +291,33 @@ def test_build_view_photometry_wires_controllers(qapp):
     standalone.deleteLater()
 
 
-def test_photometry_page_has_four_workflow_tabs(qapp):
+def test_photometry_page_has_three_workflow_tabs(qapp):
     from seestar_controller.qt.photometry_view import PHOTOMETRY_TABS, PhotometryPage
     from seestar_controller.qt.views import build_view
 
     page = build_view("photometry")
     assert isinstance(page, PhotometryPage)
+    # ui-layout ticket 07: the Movers tab moved to the Science ▸ Astrometry
+    # page — the Photometry page keeps Pick stars / Run photometry / Variables
     assert PHOTOMETRY_TABS == (
         ("pick", "Pick stars"),
         ("run", "Run photometry"),
         ("variables", "Variables"),
-        ("movers", "Movers"),
     )
+    assert not hasattr(page, "mover_overlay")
+    assert not hasattr(page, "mover_controller")
     tabs = page.tab_widget
-    assert tabs.count() == 4
-    assert [tabs.tabText(i) for i in range(4)] == [t for _id, t in PHOTOMETRY_TABS]
+    assert tabs.count() == 3
+    assert [tabs.tabText(i) for i in range(3)] == [t for _id, t in PHOTOMETRY_TABS]
     assert tabs.widget(0) is page.picker_widget
     assert tabs.widget(1) is page.results_panel
-    # pyside6-migration ticket 08: the Variables / Movers tabs are the real
-    # overlay views, not placeholders
+    # pyside6-migration ticket 08: the Variables tab is the real overlay
+    # view, not a placeholder
     assert tabs.widget(2) is page.variable_scan_view
-    assert tabs.widget(3) is page.mover_overlay
     # switching tabs switches the visible page
     assert tabs.currentWidget() is page.picker_widget
     page.select_tab("run")
     assert tabs.currentWidget() is page.results_panel
-    page.select_tab("movers")
-    assert tabs.currentWidget() is page.mover_overlay
     page.select_tab("variables")
     assert tabs.currentWidget() is page.variable_scan_view
     page.deleteLater()
@@ -379,7 +380,9 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         viewer_controller=viewer_controller, invoke_on_main=invoke_on_main
     )
     # pyside6-migration ticket 08: the shared overlay controllers (the
-    # Photometry page's Movers / Variables tabs follow the viewer controller)
+    # Variables tab of the Photometry page and — since ui-layout ticket 07 —
+    # the Movers overlay of the Science ▸ Astrometry page follow the viewer
+    # controller)
     from seestar_controller.moving_objects import MoverController
     from seestar_controller.variable_scan import ScanController
 
@@ -464,12 +467,21 @@ def test_window_passes_shared_photometry_controllers_down(qapp, tmp_path):
         assert page.viewer_controller is viewer_controller
         assert page.suggest_controller is suggest_controller
         assert page.run_controller is run_controller
-        assert page.mover_controller is mover_controller
         assert page.scan_controller is scan_controller
         assert page.picker_widget.controller is picker_controller
         assert page.results_panel.controller is run_controller
-        assert page.mover_overlay.controller is mover_controller
         assert page.variable_scan_view.controller is scan_controller
+        # ui-layout ticket 07: the Movers overlay is NOT on the Photometry
+        # page anymore — it lives on the Science ▸ Astrometry page, wired
+        # to the same shared mover controller
+        assert not hasattr(page, "mover_overlay")
+        from seestar_controller.qt.movers_view import MoversPage
+
+        movers_page = window.view_page("movers")
+        assert isinstance(movers_page, MoversPage)
+        assert movers_page.mover_controller is mover_controller
+        assert movers_page.viewer_controller is viewer_controller
+        assert movers_page.mover_overlay.controller is mover_controller
         # the app's settings observer keeps the comp-search radius in sync
         from seestar_controller.qt.app import SeestarQtApplication
         from seestar_controller.ui.settings import comp_search_radius_deg

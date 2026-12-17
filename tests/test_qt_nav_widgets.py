@@ -13,8 +13,9 @@ group headers and keeps the pure-layer view ids stable where a page is
 re-homed (observe -> "Plan", astrometry -> Image "Solve & cross-match",
 enhance -> Image "Enhance"), with new ids only for the genuinely new pages
 (status got its real Status page in ticket 02, stacking its real Image ▸
-Stacking page in ticket 04; movers is still a placeholder page via the view
-factory); the
+Stacking page in ticket 04, movers its real Science ▸ Astrometry page in
+ticket 07 — the page hosting the Movers overlay moved out of the Photometry
+page); the
 window's sidebar renders one row per view plus one disabled header row per
 group; selecting any entry switches the stacked page and round-trips through
 the pure :class:`~seestar_controller.ui.state.AppState` (the Qt-only
@@ -328,19 +329,20 @@ def test_navigation_registry_is_grouped_with_stable_ids():
     assert qt_view_by_id("astrometry").title == "Solve & cross-match"
 
 
-def test_new_ids_real_pages_and_the_remaining_placeholder(qapp):
-    from PySide6.QtWidgets import QLabel
-
+def test_new_ids_have_real_pages(qapp):
+    from seestar_controller.enhance import ViewerController
+    from seestar_controller.moving_objects import MoverController
+    from seestar_controller.qt.mover_overlay_view import MoverOverlayView
     from seestar_controller.qt.views import (
-        PlaceholderView,
+        QtMoversPage,
         QtStackingPage,
         QtStatusPage,
         build_view,
     )
 
     # ui-layout ticket 02: status got its real Status page; ui-layout ticket
-    # 04: stacking got its real Image ▸ Stacking page — movers is still a
-    # placeholder via the view factory
+    # 04: stacking got its real Image ▸ Stacking page; ui-layout ticket 07:
+    # movers got its real Science ▸ Astrometry page hosting the Movers overlay
     status_page = build_view("status")
     try:
         assert isinstance(status_page, QtStatusPage)
@@ -353,13 +355,46 @@ def test_new_ids_real_pages_and_the_remaining_placeholder(qapp):
         assert stacking_page.view_id == "stacking"
     finally:
         stacking_page.deleteLater()
-    movers = build_view("movers")
+    # ticket 07: build_view("movers") wires the shared mover + viewer
+    # controllers (and the window's show_view) into the page's overlay
+    viewer_controller = ViewerController()
+    mover_controller = MoverController(
+        viewer_controller=viewer_controller, invoke_on_main=lambda cb: cb()
+    )
+    shown: list[str] = []
+
+    def show_view(view_id: str) -> None:
+        shown.append(view_id)
+
+    movers = build_view(
+        "movers",
+        mover_controller=mover_controller,
+        viewer_controller=viewer_controller,
+        show_view=show_view,
+    )
     try:
-        assert isinstance(movers, PlaceholderView)
+        assert isinstance(movers, QtMoversPage)
         assert movers.view_id == "movers"
-        assert any("Astrometry" in lb.text() for lb in movers.findChildren(QLabel))
+        assert isinstance(movers.mover_overlay, MoverOverlayView)
+        assert movers.mover_overlay.controller is mover_controller
+        assert movers.mover_controller is mover_controller
+        assert movers.viewer_controller is viewer_controller
+        assert movers.show_view is show_view
     finally:
         movers.deleteLater()
+    # standalone: no controllers passed -> the page creates its own, the mover
+    # controller following the page's own viewer controller
+    standalone = build_view("movers")
+    try:
+        assert isinstance(standalone, QtMoversPage)
+        assert standalone.mover_controller is not mover_controller
+        assert (
+            standalone.mover_controller.viewer_controller
+            is standalone.viewer_controller
+        )
+        assert standalone.mover_overlay.controller is standalone.mover_controller
+    finally:
+        standalone.deleteLater()
     qapp.processEvents()
 
 
@@ -398,17 +433,29 @@ def test_sidebar_rows_labels_and_group_headers(window):
     for view in QT_VIEWS:
         assert window.view_page(view.id).property("view_id") == view.id
     # ui-layout ticket 02: the status page is the real Status page; ticket
-    # 04: the stacking page is the real Image ▸ Stacking page — movers is
-    # still a placeholder in the stack
+    # 04: the stacking page is the real Image ▸ Stacking page; ticket 07:
+    # the movers page is the real Science ▸ Astrometry page hosting the
+    # Movers overlay, wired to the shared mover controller
+    from seestar_controller.qt.mover_overlay_view import MoverOverlayView
     from seestar_controller.qt.stacking_view import StackingView
     from seestar_controller.qt.views import (
-        PlaceholderView,
+        QtMoversPage,
         QtStackingPage,
         QtStatusPage,
     )
 
     assert isinstance(window.view_page("status"), QtStatusPage)
-    assert isinstance(window.view_page("movers"), PlaceholderView)
+    movers_page = window.view_page("movers")
+    assert isinstance(movers_page, QtMoversPage)
+    assert movers_page.view_id == "movers"
+    assert isinstance(movers_page.mover_overlay, MoverOverlayView)
+    assert movers_page.mover_overlay.controller is window.mover_controller
+    assert movers_page.mover_controller is window.mover_controller
+    assert movers_page.viewer_controller is window.viewer_controller
+    # selecting the Astrometry sidebar row switches to it and round-trips
+    window.show_view("movers")
+    assert window.view_stack.currentWidget() is movers_page
+    assert window.state.current_view_id == "movers"
     # ui-layout ticket 04: the Stacking page is the real page, wired to the
     # shared project / observe / viewer controllers
     stacking_page = window.view_page("stacking")

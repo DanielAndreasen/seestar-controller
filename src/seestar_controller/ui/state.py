@@ -152,8 +152,9 @@ class View:
 #: "Solve & cross-match", enhance -> Image "Enhance") without touching these
 #: ids. The last three are the genuinely NEW ui-layout pages (new ids only
 #: for new pages): ``status`` (the Status page), ``stacking`` (Image >
-#: Stacking) and ``movers`` (Science > Astrometry, where the Movers overlay
-#: moves to in a later ticket — the id names the page's new home content).
+#: Stacking) and ``movers`` (Science > Astrometry, which hosts the Movers
+#: overlay moved out of the Photometry page in ui-layout ticket 07 — the id
+#: names the page's new home content).
 VIEWS: tuple[View, ...] = (
     View("observe", "Observe"),
     View("enhance", "Enhance"),
