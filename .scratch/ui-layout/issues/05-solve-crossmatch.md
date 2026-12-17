@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 nav skeleton + toolbar strip
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Image ▸ Solve & cross-match runs solve + Gaia cross-match for stacks and subs
 - [ ] Widget tests; full suite green
