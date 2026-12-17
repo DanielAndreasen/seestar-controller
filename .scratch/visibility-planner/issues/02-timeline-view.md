@@ -4,7 +4,7 @@
 
 **Blocked by:** visibility-planner 01
 
-**Status:** implemented on branch `wt/visibility-02-timeline` (single ticket commit; hash reported with the ticket)
+**Status:** completed — GTK original implemented on wt/visibility-02-timeline (branch since deleted); ported to Qt in pyside6-migration ticket 10 (cc09792) and merged to master
 
 - [x] Widget `VisibilityView` following analysis/lightcurve_view.py patterns (DrawingArea + Agg render): altitude curves per queued target, twilight shading, moon altitude/phase annotation
 - [x] Suggested order list + "Apply" button writing the reordered entries back to the observing PlanQueue (queue_controller)

@@ -4,7 +4,7 @@
 
 **Blocked by:** frame-quality 01, photometry 04 (done)
 
-**Status:** done
+**Status:** completed — implemented in 6637761, merged to master in 4105b56
 
 - [x] `RunController`/photometry run takes optional excluded-frame set (default: flagged frames of the session); excluded frames skipped in `photometry/run.py`, exclusion count surfaced in results
 - [x] Measurements record exclusion (flag/count), CSV export unchanged or extended consistently
