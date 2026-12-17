@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** fixed (merged to master)
 
 - [ ] Sidebar shows the five top-level entries and both group headers, headers not selectable
 - [ ] Selecting any entry switches the stacked page and round-trips through app state
