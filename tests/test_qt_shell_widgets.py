@@ -14,8 +14,9 @@ the shared pure SettingsController (live validation gates Save, save()
 persists), the toast area is fed by the pure NotificationBus through the
 NotificationToasts presenter (severity-based timeouts, main-thread
 marshalling, detach stops), build_view returns placeholders for the
-not-yet-ported views (ui-layout ticket 01: the new status/stacking/movers
-ids) and raises UnknownViewError for unknown ids, the sidebar renders the
+not-yet-ported views (ui-layout ticket 01: the new stacking/movers ids;
+ticket 02 gave status its real Status page) and raises UnknownViewError
+for unknown ids, the sidebar renders the
 grouped ui-layout registry with non-selectable Image/Science headers, and
 apply_dark_theme drives Qt's color scheme.
 """
@@ -255,26 +256,53 @@ def test_observe_page_is_the_ported_view_wired_to_shared_controllers(qt_app, win
     assert page.drift_plot.controller is qt_app.drift_controller
     assert window.drift_controller is qt_app.drift_controller
     assert qt_app.drift_controller.viewer_controller is qt_app.viewer_controller
-    # dew-heater-control ticket 01: the Observe page carries the dew-heater
-    # switch, and its RPC errors go through the window's toast presenter
-    # (the app passes show_toast down through build_view)
-    assert page.heater_switch is not None
-    assert page.heater_status_label is not None
-    # lp-filter-toggle ticket 01: the LP filter (dual-band) toggle + in-use
-    # status sit next to the dew-heater switch on the Observe page
-    assert page.lp_filter_switch is not None
-    assert page.lp_filter_switch.text() == "LP filter (dual-band)"
-    assert page.lp_filter_status_label is not None
-    assert page._show_toast is not None
-    page._show_toast("dew heater test toast")
-    qt_app.qt_app.processEvents()  # the zero-timer invoke_on_main lands
+    # ui-layout ticket 02: the scope/environment widgets moved OFF the
+    # Observe page onto the Status page (preview, dew-heater/LP toggles +
+    # power slider, telemetry, weather) — this page keeps the queue editor,
+    # plan group and night controls
+    assert not hasattr(page, "heater_switch")
+    assert not hasattr(page, "lp_filter_switch")
+    assert not hasattr(page, "preview_stack")
+    assert page.plan_group is not None
+    assert page.sections == (page.visibility_view, page.drift_plot)
+
+
+def test_status_page_carries_the_moved_widgets_and_the_toast_hook(qt_app, window):
+    """ui-layout ticket 02: the Status page carries the connection panel
+    (moved out of the toolbar), the live preview, the scope toggles +
+    telemetry panel, the weather panel and the read-only queue preview, all
+    wired to the app's shared controllers; the scope-toggle RPC errors go
+    through the window's toast presenter (show_toast passed via build_view).
+    """
     from PySide6.QtWidgets import QLabel
 
+    from seestar_controller.qt.connection_panel import ConnectionPanel
+    from seestar_controller.qt.scope_panels import (
+        PreviewWidget,
+        ScopeControlsPanel,
+        WeatherPanel,
+    )
+    from seestar_controller.qt.status_view import StatusView
+
+    page = window.view_page("status")
+    assert isinstance(page, StatusView)
+    assert page.view_id == "status"
+    assert isinstance(page.connection_panel, ConnectionPanel)
+    assert page.connection_panel.controller is qt_app.connection_controller
+    assert isinstance(page.preview, PreviewWidget)
+    assert isinstance(page.scope_controls, ScopeControlsPanel)
+    assert isinstance(page.weather_panel, WeatherPanel)
+    assert page.observe_controller is qt_app.observe_controller
+    assert page.queue_controller is qt_app.queue_controller
+    assert page.queue_editor.read_only is True
+    # the scope-toggle toast hook: show_toast is the window's presenter
+    assert page.scope_controls._show_toast is not None
+    page.scope_controls._show_toast("dew heater test toast")
+    qt_app.qt_app.processEvents()  # the zero-timer invoke_on_main lands
     toast_texts = [
         lb.text() for t in window.toast_area.toasts for lb in t.findChildren(QLabel)
     ]
     assert any("dew heater test toast" in text for text in toast_texts)
-    assert page.sections == (page.visibility_view, page.drift_plot)
 
 
 def test_sidebar_selection_switches_stack_and_pure_state(window):
@@ -362,15 +390,16 @@ def test_window_minimum_size_hint_fits_a_normal_1280x800_display(qapp, window):
     qapp.processEvents()
 
 
-def test_observe_page_weather_group_fully_visible_at_1280x800(qapp, window):
-    """qa-smoke issue 02 regression ("I can't see the weather information"):
-    at a normal 1280x800 window the Observe LEFT PANE lives in a QScrollArea
-    (observe_view.left_pane_scroll) instead of a plain splitter widget, so
-    its content keeps its natural height (no more 0-height weather rows)
-    and scrolls into view. Asserts the Weather group + all 9 row labels have
-    nonzero height and, once scrolled into view, are FULLY visible
-    (visibleRegion covers the widget's geometry); the Scope-status group,
-    plan group and QueueEditor are likewise reachable with nonzero height.
+def test_status_page_scope_panels_fully_visible_at_1280x800(qapp, window):
+    """qa-smoke issue 02 regression, retargeted by ui-layout ticket 02: at
+    a normal 1280x800 window the Status page's LEFT PANE lives in a
+    QScrollArea (status_page.left_pane_scroll) instead of a plain splitter
+    widget, so its content (the scope controls + weather panels) keeps its
+    natural height (no more 0-height weather rows) and scrolls into view.
+    Asserts the Weather group + all 9 row labels have nonzero height and,
+    once scrolled into view, are FULLY visible (visibleRegion covers the
+    widget's geometry); the Scope-status group and the read-only
+    QueueEditor are likewise reachable with nonzero height.
 
     The data gating is untouched: rows still read "—" until a session is
     open — only the layout/visibility is asserted here.
@@ -381,12 +410,12 @@ def test_observe_page_weather_group_fully_visible_at_1280x800(qapp, window):
     qapp.processEvents()
     window.resize(1280, 800)
     qapp.processEvents()
-    window.show_view("observe")
+    window.show_view("status")
     qapp.processEvents()
     assert (window.width(), window.height()) == (1280, 800)
-    page = window.view_page("observe")
+    page = window.view_page("status")
 
-    weather = page.weather_group()
+    weather = page.weather_panel.weather_group()
     form = weather.layout()
     row_labels = [
         form.itemAt(row, QFormLayout.ItemRole.FieldRole).widget()
@@ -412,20 +441,23 @@ def test_observe_page_weather_group_fully_visible_at_1280x800(qapp, window):
         assert label.visibleRegion().boundingRect().size() == label.size()
         assert label.height() > 0
     # data gating unchanged: rows read "—" with no session open
-    assert set(page.weather_rows().values()) == {"—"}
+    assert set(page.weather_panel.weather_rows().values()) == {"—"}
 
     # the other left-pane groups are reachable and fully rendered too
-    for group in (page.scope_status_group, page.plan_group):
+    scope_status = page.scope_controls.scope_status_group
+    for group in (scope_status,):
         assert group.height() > 0
         scroll.ensureWidgetVisible(group, 0, 0)
         qapp.processEvents()
         assert not group.visibleRegion().isEmpty()
         assert group.visibleRegion().boundingRect().size() == group.size()
+    # the read-only queue preview (right pane) renders with nonzero height
     queue_editor = page.queue_editor
     assert queue_editor.height() > 0
-    scroll.ensureWidgetVisible(queue_editor, 0, 0)
-    qapp.processEvents()
-    assert not queue_editor.visibleRegion().isEmpty()
+    # the Observe (Plan) page still renders its plan group + queue editor
+    observe_page = window.view_page("observe")
+    for group in (observe_page.plan_group, observe_page.queue_editor):
+        assert group.height() > 0
     window.hide()
     qapp.processEvents()
 
@@ -561,10 +593,18 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
 
     # observe + enhance + photometry + astrometry + lightcurve + hr-diagram
     # + projects are ported (tickets 01 + 03 + 04 + 05 + 06 + 09 + 12);
-    # ui-layout ticket 01: the genuinely new page ids (status, stacking,
-    # movers) are placeholders until their content tickets land
-    from seestar_controller.qt.views import PlaceholderView, QtProjectsPage, build_view
+    # ui-layout ticket 02: status got its real Status page (stacking and
+    # movers are still placeholders until their content tickets land)
+    from seestar_controller.qt.views import (
+        PlaceholderView,
+        QtProjectsPage,
+        QtStatusPage,
+        build_view,
+    )
 
+    status_page = build_view("status")
+    assert isinstance(status_page, QtStatusPage)
+    assert status_page.view_id == "status"
     assert isinstance(build_view("enhance"), EnhancePage)
     assert isinstance(build_view("photometry"), PhotometryPage)
     assert isinstance(build_view("astrometry"), AstrometryPage)
@@ -575,12 +615,12 @@ def test_build_view_placeholders_and_unknown_id(qt_app):
     assert page.view_id == "projects"
     from seestar_controller.qt.views import QT_VIEW_IDS
 
-    for view_id in ("status", "stacking", "movers"):
+    for view_id in ("stacking", "movers"):
         placeholder = build_view(view_id)
         assert isinstance(placeholder, PlaceholderView)
         assert placeholder.view_id == view_id
     for view_id in QT_VIEW_IDS:
-        if view_id in ("status", "stacking", "movers"):
+        if view_id in ("stacking", "movers"):
             continue
         assert not isinstance(build_view(view_id), PlaceholderView)
     with pytest.raises(UnknownViewError):

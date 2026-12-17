@@ -20,7 +20,9 @@ pure controller calls it from its connect worker thread (the
 context-carrying ``invoke_on_main`` regression); the
 :class:`~seestar_controller.qt.notification_log.NotificationLogDialog`
 lists the pure bus log newest-first with a Clear button that empties the
-bus; the shell window wires the panel into its top toolbar against the
+bus; ui-layout ticket 02 moved the panel off the shell window's top
+toolbar onto the Status page (the toolbar keeps only the project/scope
+strip + Notifications + Settings) against the
 shared connection controller, and both the App > Notifications… action and
 the toolbar button (and a toast's "View" button) open the log dialog on
 the shared bus; the new classes are reachable lazily from
@@ -423,17 +425,31 @@ def test_notification_log_dialog_lists_bus_log_newest_first_with_clear(qapp):
 # --- shell wiring ---------------------------------------------------------------------
 
 
-def test_window_toolbar_has_connection_panel_on_shared_controller(window, qt_app):
+def test_window_toolbar_keeps_only_strip_notifications_settings(window, qt_app):
+    """ui-layout ticket 02: the toolbar no longer holds the connection
+    panel — it keeps only the project/scope strip + the Notifications and
+    Settings buttons; the connection panel lives on the Status page."""
     from seestar_controller.qt.connection_panel import ConnectionPanel
+    from seestar_controller.qt.status_view import StatusView
+    from seestar_controller.qt.toolbar_strip import ToolbarStrip
 
     toolbar = window.findChild(QToolBar, "mainToolBar")
     assert toolbar is not None
     assert window.connection_controller is qt_app.connection_controller
-    assert isinstance(window.connection_panel, ConnectionPanel)
-    assert window.connection_panel.controller is qt_app.connection_controller
-    # the panel and the notifications button live in the toolbar
-    assert toolbar.findChild(ConnectionPanel) is window.connection_panel
+    # no connection panel anywhere in the toolbar
+    assert toolbar.findChild(ConnectionPanel) is None
+    # the strip + notifications + settings buttons live in the toolbar
+    assert toolbar.findChild(ToolbarStrip) is window.toolbar_strip
     assert toolbar.findChild(QPushButton, "notificationsButton") is window.notifications_button
+    assert toolbar.findChild(QPushButton, "settingsButton") is window.settings_button
+    # the connection panel is on the Status page, wired to the shared
+    # connection controller
+    status_page = window.view_page("status")
+    assert isinstance(status_page, StatusView)
+    assert isinstance(window.connection_panel, ConnectionPanel)
+    assert window.connection_panel is status_page.connection_panel
+    assert window.connection_panel.controller is qt_app.connection_controller
+    assert status_page.findChild(ConnectionPanel) is window.connection_panel
 
 
 def test_notifications_action_and_button_open_log_on_shared_bus(qapp, window, qt_app):

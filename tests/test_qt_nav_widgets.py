@@ -12,7 +12,8 @@ What is asserted when they run: the Qt navigation registry
 group headers and keeps the pure-layer view ids stable where a page is
 re-homed (observe -> "Plan", astrometry -> Image "Solve & cross-match",
 enhance -> Image "Enhance"), with new ids only for the genuinely new pages
-(status, stacking, movers — placeholder pages via the view factory); the
+(status got its real Status page in ticket 02; stacking/movers are still
+placeholder pages via the view factory); the
 window's sidebar renders one row per view plus one disabled header row per
 group; selecting any entry switches the stacked page and round-trips through
 the pure :class:`~seestar_controller.ui.state.AppState` (the Qt-only
@@ -329,10 +330,17 @@ def test_navigation_registry_is_grouped_with_stable_ids():
 def test_new_ids_are_placeholders_via_the_view_factory(qapp):
     from PySide6.QtWidgets import QLabel
 
-    from seestar_controller.qt.views import PlaceholderView, build_view
+    from seestar_controller.qt.views import PlaceholderView, QtStatusPage, build_view
 
+    # ui-layout ticket 02: status got its real Status page — stacking and
+    # movers are still placeholders via the view factory
+    status_page = build_view("status")
+    try:
+        assert isinstance(status_page, QtStatusPage)
+        assert status_page.view_id == "status"
+    finally:
+        status_page.deleteLater()
     for view_id, title in (
-        ("status", "Status"),
         ("stacking", "Stacking"),
         ("movers", "Astrometry"),
     ):
@@ -380,10 +388,12 @@ def test_sidebar_rows_labels_and_group_headers(window):
     assert window.view_stack.count() == len(QT_VIEWS)
     for view in QT_VIEWS:
         assert window.view_page(view.id).property("view_id") == view.id
-    # the new placeholder pages are in the stack too
-    from seestar_controller.qt.views import PlaceholderView
+    # ui-layout ticket 02: the status page is the real Status page; the
+    # other new pages (stacking, movers) are still placeholders in the stack
+    from seestar_controller.qt.views import PlaceholderView, QtStatusPage
 
-    for view_id in ("status", "stacking", "movers"):
+    assert isinstance(window.view_page("status"), QtStatusPage)
+    for view_id in ("stacking", "movers"):
         assert isinstance(window.view_page(view_id), PlaceholderView)
 
 
@@ -499,6 +509,12 @@ def test_toolbar_carries_the_strip_next_to_notifications_and_settings(window):
 
     assert toolbar.findChild(QPushButton, "notificationsButton") is window.notifications_button
     assert toolbar.findChild(QPushButton, "settingsButton") is window.settings_button
+    # ui-layout ticket 02: the connection panel left the toolbar — it lives on
+    # the Status page now
+    from seestar_controller.qt.connection_panel import ConnectionPanel
+
+    assert toolbar.findChild(ConnectionPanel) is None
+    assert window.view_page("status").findChild(ConnectionPanel) is window.connection_panel
     strip = window.toolbar_strip
     assert strip.connection_controller is window.connection_controller
     assert strip.project_controller is window.project_controller

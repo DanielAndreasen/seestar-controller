@@ -80,8 +80,9 @@ headers (Image, Science), in sidebar order — Status, Projects, Plan, Image ▸
 Astrometry, H-R diagram). Existing pure-layer view ids stay stable where a
 page is re-homed (observe -> "Plan", astrometry -> Image "Solve &
 cross-match", enhance -> Image "Enhance"); new ids only for the genuinely
-new pages (status, stacking, movers — placeholder pages until their
-content tickets land). :data:`QT_VIEWS` is :data:`NAVIGATION` flattened
+new pages (status, stacking, movers — status got its real page in
+ui-layout ticket 02; stacking/movers are still placeholders).
+:data:`QT_VIEWS` is :data:`NAVIGATION` flattened
 (group headers excluded — one sidebar row + one stack page per view), with
 the Qt-only :data:`EXTRA_VIEWS` (the astrometry page, which has no pure-layer
 view id) among them; :func:`qt_view_by_id` validates against them and raises
@@ -130,6 +131,7 @@ from .lightcurve_view import LightcurvePage
 from .observe_view import ObserveView
 from .photometry_view import PhotometryPage
 from .projects_view import ProjectsView
+from .status_view import StatusView
 from .visibility_view import VisibilityView
 
 #: Minimum content height of a page (pixels) — pages scroll instead of
@@ -153,8 +155,9 @@ class NavGroup:
 #: view ids stay STABLE where a page is re-homed/relabelled — ``observe``
 #: becomes "Plan", ``astrometry`` moves under Image as "Solve & cross-match",
 #: ``enhance`` moves under Image as "Enhance"; new ids only for the
-#: genuinely new pages (``status``, ``stacking``, ``movers`` — placeholder
-#: pages for now, their content lands in later tickets).
+#: genuinely new pages (``status`` got its real page in ui-layout ticket
+#: 02; ``stacking`` and ``movers`` are still placeholder pages — their
+#: content lands in later tickets).
 NAVIGATION: tuple[View | NavGroup, ...] = (
     view_by_id("status"),  # Status (new page)
     view_by_id("projects"),  # Projects
@@ -226,8 +229,9 @@ def qt_view_by_id(view_id: Any) -> View:
 class PlaceholderView(QWidget):
     """A placeholder page for a view whose content has not landed yet: a
     centered note naming the view. ui-layout ticket 01: the genuinely new
-    navigation ids (``status``, ``stacking``, ``movers``) are placeholders
-    here until their content tickets (02-07) move the real pages in."""
+    navigation ids (``stacking``, ``movers``) are placeholders here until
+    their content tickets (04, 07) move the real pages in (``status`` got
+    its real page in ticket 02)."""
 
     def __init__(self, view_id: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -247,6 +251,21 @@ class PlaceholderView(QWidget):
     @property
     def view_id(self) -> str:
         """The pure-layer view id of this page."""
+        return self._view_id
+
+
+class QtStatusPage(StatusView):
+    """The Status page: the connection panel (moved off the toolbar) + live
+    preview + scope toggles/telemetry + weather + the read-only plan/queue
+    preview (ui-layout ticket 02), with the pure-layer view id ``"status"``
+    so the window can treat every page uniformly."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._view_id = "status"
+
+    @property
+    def view_id(self) -> str:
         return self._view_id
 
 
@@ -394,6 +413,7 @@ class QtProjectsPage(ProjectsView):
 def build_view(
     view_id: str,
     *,
+    connection_controller: Any = None,
     queue_controller: PlanQueueController | None = None,
     observe_controller: ObserveController | None = None,
     viewer_controller: ViewerController | None = None,
@@ -422,16 +442,17 @@ def build_view(
 
     Raises :class:`~seestar_controller.ui.state.UnknownViewError` for an id
     neither in the pure-layer view list nor in :data:`EXTRA_VIEWS` (see
-    :func:`qt_view_by_id`). The genuinely new ui-layout ids (``status``,
-    ``stacking``, ``movers``) build :class:`PlaceholderView` pages — their
-    content lands in later tickets (02-07); no page content moves yet.
-    ``queue_controller`` /
+    :func:`qt_view_by_id`). The genuinely new ui-layout ids ``stacking`` and
+    ``movers`` build :class:`PlaceholderView` pages — their content lands in
+    later tickets (04, 07); ``status`` builds the real Status page
+    (ui-layout ticket 02: the connection panel + live preview + scope
+    toggles/telemetry + weather + read-only queue preview, moved off the
+    toolbar/Observe page).
+    ``connection_controller`` / ``queue_controller`` /
     ``observe_controller`` / ``project`` are forwarded to the Observe page
     (fresh controllers are created when omitted, so the page also constructs
     standalone — see the standalone fallback below for what ``app_state``
-    defaults to); ``show_toast`` is likewise forwarded to the Observe page
-    (dew-heater-control ticket 01: its dew-heater switch reports RPC errors
-    through the window's toast presenter). ``viewer_controller`` / ``editor_controller`` /
+    defaults to). ``viewer_controller`` / ``editor_controller`` /
     ``crossmatch_controller`` / ``solve_controller`` / ``show_toast`` are
     forwarded to the Enhance page (pyside6-migration ticket 03, whose
     ticket-08 cross-match overlay panel renders the cross-match controller's
@@ -470,6 +491,17 @@ def build_view(
     thread (the app passes its zero-timer
     :func:`seestar_controller.qt.app.invoke_on_main`).
 
+    ``connection_controller`` / ``queue_controller`` /
+    ``observe_controller`` / ``project`` / ``app_state`` / ``show_toast`` /
+    ``invoke_on_main`` are forwarded to the Status page (its scope-toggle
+    RPC errors go through ``show_toast``, the window's toast presenter;
+    ui-layout ticket
+    02 — ``connection_controller`` defaults to the observe controller's
+    connection; when ``observe_controller`` is omitted the same standalone
+    fallback as the Observe page builds one over ``app_state``, and the
+    ``app_state``'s live settings are passed down as the weather panel's
+    ``settings`` callable, like the Observe page's weather poll).
+
     ``project_controller`` / ``show_view`` are forwarded to the Projects
     page (pyside6-migration ticket 12 — a fresh
     :class:`~seestar_controller.ui.project_controller.ProjectController` over
@@ -488,14 +520,40 @@ def build_view(
     config dir.
     """
     qt_view_by_id(view_id)  # raises UnknownViewError for an unknown id
+    if view_id == "status":
+        # ui-layout ticket 02: the Status page — the connection panel (moved
+        # off the window toolbar) + the live preview + scope toggles /
+        # telemetry + weather (the panels moved off the Observe page) + a
+        # read-only plan/queue preview, all driven by the shared controllers
+        if observe_controller is None:
+            from seestar_controller.ui.connection import ConnectionController
+            from seestar_controller.ui.settings import SettingsController
+
+            # standalone: default AppState() only resolves the default config
+            # path (no file I/O) — documented above; pass app_state to avoid
+            state = app_state if app_state is not None else AppState()
+            connection = ConnectionController(SettingsController(state))
+            observe_controller = ObserveController(
+                connection,
+                queue_controller if queue_controller is not None else PlanQueueController(),
+                invoke_on_main=invoke_on_main,
+            )
+        if connection_controller is None:
+            connection_controller = observe_controller.connection
+        state = app_state if app_state is not None else AppState()
+        return QtStatusPage(
+            connection_controller,
+            observe_controller,
+            queue_controller=queue_controller,
+            project=project,
+            settings=lambda: state.settings,
+            show_toast=show_toast,
+            invoke_on_main=invoke_on_main,
+        )
     if view_id == "observe":
         kwargs: dict[str, Any] = {}
         if queue_controller is not None:
             kwargs["queue_controller"] = queue_controller
-        if show_toast is not None:
-            # dew-heater-control ticket 01: the Observe view reports
-            # dew-heater RPC errors through the window's toast presenter
-            kwargs["show_toast"] = show_toast
         if invoke_on_main is not None:
             kwargs["invoke_on_main"] = invoke_on_main
         if observe_controller is None:
